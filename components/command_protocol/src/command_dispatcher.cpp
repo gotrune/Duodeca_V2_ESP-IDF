@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <vector>
 #include "adau1701.hpp"
 #include "audio_manager.hpp"
@@ -382,6 +384,17 @@ esp_err_t CommandDispatcher::process_line(CommandChannel channel, const char *li
         ESP_LOGI(kTag, "[CMD %s] '%s'", channel_name(channel), line);
     }
 
+    // Registres des amplis TAS5760M : AMP:READ / AMP:REG
+    if (starts_with_ci_prefix(line, "AMP:")) {
+        const esp_err_t err = handle_amp_line(channel, line);
+        if (err != ESP_OK) {
+            taskENTER_CRITICAL(&stats_lock_);
+            ++stats_.errors;
+            taskEXIT_CRITICAL(&stats_lock_);
+        }
+        return err;
+    }
+
     // Contrôles génériques de la map : CTRL:LIST / GET / SET (réponses multi-lignes)
     if (starts_with_ci_prefix(line, "CTRL:")) {
         ReplyWriter out(channel, services_.bt);
@@ -590,8 +603,18 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
                 return err;
             }
 
+            if (cmd.module == 5) {  // Mute : 2,5,0,1 coupe / 2,5,0,0 rétablit
+                if (services_.audio == nullptr) {
+                    return ESP_ERR_INVALID_STATE;
+                }
+                const bool muted = std::lround(cmd.value) != 0;
+                esp_err_t err = services_.audio->set_mute(muted);
+                out.printf_line("Mute: %d\n", muted ? 1 : 0);
+                return err;
+            }
+
             record_err();
-            out.printf_line("ERR: Module Type 2 invalide: %ld (1..4)\n",
+            out.printf_line("ERR: Module Type 2 invalide: %ld (1..5)\n",
                             static_cast<long>(cmd.module));
             return ESP_ERR_INVALID_ARG;
         }
@@ -877,18 +900,7 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
                     return ESP_ERR_INVALID_ARG;
             }
 
-            if (services_.config != nullptr) {
-                uint8_t cached[2][amp::kRegCount]{};
-                services_.amps->get_cached_registers(cached);
-                SemaphoreHandle_t mtx = services_.config->mutex();
-                if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                    std::memcpy(services_.config->config().amp_regs, cached, sizeof(cached));
-                    services_.config->mark_dirty(cfg::SaveMask::AmpRegs);
-                    if (mtx != nullptr) {
-                        xSemaphoreGive(mtx);
-                    }
-                }
-            }
+            persist_amp_registers();
 
             out.printf_line("AMP cfg mod=%ld sel=%ld val=%.2f OK\n",
                             static_cast<long>(cmd.module),
@@ -948,6 +960,11 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
                     }
                 }
                 out.printf_line("avol, %.1f, %.1f\n", static_cast<double>(av[0]), static_cast<double>(av[1]));
+            }
+            // Mute et volume maître DSP (rôles 50/51) : ligne ignorée par les applis anciennes
+            if (services_.audio != nullptr) {
+                out.printf_line("mute, %d, %d\n", services_.audio->is_muted() ? 1 : 0,
+                                services_.audio->master_volume_in_dsp() ? 1 : 0);
             }
             out.printf_line("Fin\n");
 
@@ -1024,7 +1041,19 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
             return err;
         }
 
-        case 14: {  // Requête état & métadonnées Bluetooth
+        case 14: {  // Requête état & métadonnées Bluetooth ; 14,1 lecture/pause, 14,2 suivant, 14,3 précédent
+            if (cmd.module >= 1 && cmd.module <= 3) {
+                if (services_.bt == nullptr || !services_.bt->is_a2dp_connected()) {
+                    out.printf_line("BT:ERR,NO_A2DP\n");
+                    return ESP_ERR_INVALID_STATE;
+                }
+                esp_err_t err = (cmd.module == 1) ? services_.bt->avrcp_play_pause()
+                              : (cmd.module == 2) ? services_.bt->avrcp_next()
+                                                  : services_.bt->avrcp_prev();
+                out.printf_line("BT:AVRCP,%ld,%s\n", static_cast<long>(cmd.module),
+                                err == ESP_OK ? "OK" : esp_err_to_name(err));
+                return err;
+            }
             char bt_name[52] = CONFIG_DSPROAMP_BT_DEFAULT_NAME;
             if (services_.config != nullptr) {
                 SemaphoreHandle_t mtx = services_.config->mutex();
@@ -1095,6 +1124,110 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
                             static_cast<long>(cmd.type));
             return ESP_ERR_INVALID_ARG;
     }
+}
+
+void CommandDispatcher::persist_amp_registers() {
+    if (services_.config == nullptr || services_.amps == nullptr) {
+        return;
+    }
+    uint8_t cached[2][amp::kRegCount]{};
+    services_.amps->get_cached_registers(cached);
+    // Les bits de mute (0x03 bits 0-1) ne sont pas mémorisés : l'ampli redémarre toujours audible
+    for (auto &chip : cached) {
+        chip[static_cast<size_t>(amp::Register::VolumeCtrlCfg)] &= static_cast<uint8_t>(~0x03U);
+    }
+    SemaphoreHandle_t mtx = services_.config->mutex();
+    if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        std::memcpy(services_.config->config().amp_regs, cached, sizeof(cached));
+        services_.config->mark_dirty(cfg::SaveMask::AmpRegs);
+        if (mtx != nullptr) {
+            xSemaphoreGive(mtx);
+        }
+    }
+}
+
+namespace {
+// Registres TAS5760M modifiables par AMP:REG (0x00 identifiant et 0x08 défauts : lecture seule)
+constexpr uint8_t kAmpWritableRegs[] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x10, 0x11};
+
+bool amp_reg_writable(long reg) {
+    return std::find(std::begin(kAmpWritableRegs), std::end(kAmpWritableRegs), reg) !=
+           std::end(kAmpWritableRegs);
+}
+
+bool parse_long(const char *&p, long &out) {
+    while (*p == ' ' || *p == ',') {
+        ++p;
+    }
+    char *end = nullptr;
+    out = std::strtol(p, &end, 0);  // décimal ou 0x..
+    if (end == p) {
+        return false;
+    }
+    p = end;
+    return true;
+}
+}  // namespace
+
+esp_err_t CommandDispatcher::handle_amp_line(CommandChannel channel, const char *line) {
+    ReplyWriter out(channel, services_.bt);
+    if (services_.amps == nullptr) {
+        out.printf_line("AMP:ERR,SERVICE_UNAVAILABLE\n");
+        return ESP_ERR_INVALID_STATE;
+    }
+    const bool is_read = starts_with_ci_prefix(line, "AMP:READ");
+    const bool is_write = starts_with_ci_prefix(line, "AMP:REG");
+    if (!is_read && !is_write) {
+        out.printf_line("AMP:ERR,UNKNOWN_COMMAND\n");
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *p = line + (is_read ? 8 : 7);
+    long chip = -1;
+    if (!parse_long(p, chip) || chip < 0 || chip > 1) {
+        out.printf_line("AMP:ERR,BAD_CHIP\n");
+        return ESP_ERR_INVALID_ARG;
+    }
+    const auto amp_idx = static_cast<amp::AmpIndex>(chip);
+    if (!services_.amps->is_present(amp_idx)) {
+        out.printf_line("AMP:ERR,NOT_PRESENT,%ld\n", chip);
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    if (is_write) {
+        long reg = -1;
+        long val = -1;
+        if (!parse_long(p, reg) || !parse_long(p, val) || val < 0 || val > 0xFF) {
+            out.printf_line("AMP:ERR,BAD_ARGS\n");
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (!amp_reg_writable(reg)) {
+            out.printf_line("AMP:ERR,READ_O\nY,0x%02lX\n", reg);
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_err_t err = services_.amps->write_register(amp_idx, static_cast<uint8_t>(reg),
+                                                       static_cast<uint8_t>(val));
+        if (err != ESP_OK) {
+            out.printf_line("AMP:ERR,I2C,%s\n", esp_err_to_name(err));
+            return err;
+        }
+        persist_amp_registers();
+        out.printf_line("AMP:OK,%ld,0x%02lX,0x%02lX\n", chip, reg, val);
+        post_event("EVT:STATE");
+        return ESP_OK;
+    }
+
+    // AMP:READ,<puce> : les 18 registres relus sur le bus, en hexadécimal
+    char hex[amp::kRegCount * 2 + 1] = {};
+    for (uint8_t reg = 0; reg < amp::kRegCount; ++reg) {
+        uint8_t v = 0;
+        if (services_.amps->read_register(amp_idx, reg, &v) != ESP_OK) {
+            out.printf_line("AMP:ERR,I2C_READ,0x%02X\n", reg);
+            return ESP_FAIL;
+        }
+        std::snprintf(hex + 2 * reg, 3, "%02X", v);
+    }
+    out.printf_line("AMP:REGS,%ld,%s\n", chip, hex);
+    return ESP_OK;
 }
 
 }  // namespace dsproamp::protocol

@@ -128,6 +128,11 @@ private:
     static void audio_event_cb(const char *line, void *ctx);
     static void config_change_cb(uint32_t mask, void *ctx);
 
+    /** AMP:READ,<puce> / AMP:REG,<puce>,<registre>,<valeur> (registres TAS5760M, liste blanche). */
+    esp_err_t handle_amp_line(CommandChannel channel, const char *line);
+    /** Recopie le cache des registres TAS5760M dans la configuration (NVS). */
+    void persist_amp_registers();
+
     QueueHandle_t event_queue_ = nullptr;
     volatile bool state_event_pending_ = false;
     int64_t last_state_event_ms_ = 0;

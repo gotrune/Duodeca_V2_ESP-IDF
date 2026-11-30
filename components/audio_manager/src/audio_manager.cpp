@@ -310,6 +310,74 @@ esp_err_t AudioManager::select_source(AudioSource source) {
     return err;
 }
 
+bool AudioManager::master_volume_in_dsp() const {
+    return dsp_ != nullptr && dsp_->is_present() && dsp_->has_master_volume();
+}
+
+esp_err_t AudioManager::apply_volume_locked(float vol_db, float bal_db) {
+    const float vol = std::clamp(vol_db, -103.5f, 24.0f);
+    const float bal = std::clamp(bal_db, -24.0f, 24.0f);
+    const float vol_droit = std::clamp((bal < 0.0f) ? (vol + bal) : vol, -103.5f, 24.0f);
+    const float vol_gauche = std::clamp((bal > 0.0f) ? (vol - bal) : vol, -103.5f, 24.0f);
+    const bool muted = muted_.load();
+
+    // Volume maître dans le DSP (rôles 50/51) : les amplis restent à 0 dB pour ne pas
+    // atténuer deux fois les haut-parleurs.
+    float tas_droit = vol_droit;
+    float tas_gauche = vol_gauche;
+    esp_err_t err = ESP_OK;
+    if (master_volume_in_dsp()) {
+        err = dsp_->set_master_volume_db(muted ? dsp::kMasterMuteDb : vol_gauche,
+                                         muted ? dsp::kMasterMuteDb : vol_droit);
+        if (err == ESP_ERR_NOT_SUPPORTED) {
+            err = ESP_OK;
+        }
+        tas_droit = 0.0f;
+        tas_gauche = 0.0f;
+    }
+
+    if (amps_ != nullptr) {
+        for (uint8_t i = 0; i < static_cast<uint8_t>(amp::AmpIndex::kCount); ++i) {
+            const auto amp_idx = static_cast<amp::AmpIndex>(i);
+            if (amps_->is_present(amp_idx)) {
+                esp_err_t e1 = amps_->set_volume_db(tas_droit, amp_idx, true);
+                esp_err_t e2 = amps_->set_volume_db(tas_gauche, amp_idx, false);
+                esp_err_t e3 = amps_->set_mute(amp_idx, muted);
+                if (err == ESP_OK) {
+                    err = (e1 != ESP_OK) ? e1 : ((e2 != ESP_OK) ? e2 : e3);
+                }
+            }
+        }
+    }
+    return err;
+}
+
+esp_err_t AudioManager::set_mute(bool muted) {
+    muted_.store(muted);
+    float vol = -20.0f;
+    float bal = 0.0f;
+    if (config_ != nullptr) {
+        SemaphoreHandle_t cfg_mtx = config_->mutex();
+        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+            vol = config_->config().volume_general_db;
+            bal = config_->config().balance_db;
+            if (cfg_mtx != nullptr) {
+                xSemaphoreGive(cfg_mtx);
+            }
+        }
+    }
+    if (audio_mutex_ != nullptr) {
+        xSemaphoreTake(audio_mutex_, portMAX_DELAY);
+    }
+    const esp_err_t err = apply_volume_locked(vol, bal);
+    if (audio_mutex_ != nullptr) {
+        xSemaphoreGive(audio_mutex_);
+    }
+    ESP_LOGI(kTag, "Mute=%d", muted ? 1 : 0);
+    emit_event("EVT:STATE");
+    return err;
+}
+
 esp_err_t AudioManager::set_volume_balance(float vol_db, float bal_db) {
     const float vol = std::clamp(vol_db, -103.5f, 24.0f);
     const float bal = std::clamp(bal_db, -24.0f, 24.0f);
@@ -321,19 +389,7 @@ esp_err_t AudioManager::set_volume_balance(float vol_db, float bal_db) {
         xSemaphoreTake(audio_mutex_, portMAX_DELAY);
     }
 
-    esp_err_t err = ESP_OK;
-    if (amps_ != nullptr) {
-        for (uint8_t i = 0; i < static_cast<uint8_t>(amp::AmpIndex::kCount); ++i) {
-            const auto amp_idx = static_cast<amp::AmpIndex>(i);
-            if (amps_->is_present(amp_idx)) {
-                esp_err_t e1 = amps_->set_volume_db(vol_droit, amp_idx, true);
-                esp_err_t e2 = amps_->set_volume_db(vol_gauche, amp_idx, false);
-                if (err == ESP_OK) {
-                    err = (e1 != ESP_OK) ? e1 : e2;
-                }
-            }
-        }
-    }
+    const esp_err_t err = apply_volume_locked(vol, bal);
 
     if (config_ != nullptr) {
         SemaphoreHandle_t cfg_mtx = config_->mutex();
@@ -544,8 +600,12 @@ esp_err_t AudioManager::apply_all_eq_and_delays_locked() {
     std::array<dsp::EqBandConfig, dsp::kNumEqBands> eq_copy{};
     std::array<float, 3> delays_copy = {1.0f, 1.0f, 1.0f};
     std::array<float, 2> avol_copy = {NAN, NAN};
+    float vol_copy = -20.0f;
+    float bal_copy = 0.0f;
     SemaphoreHandle_t cfg_mtx = config_->mutex();
     if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        vol_copy = config_->config().volume_general_db;
+        bal_copy = config_->config().balance_db;
         for (size_t i = 0; i < dsp::kNumEqBands; ++i) {
             eq_copy[i] = config_->config().eq_bands[i];
         }
@@ -589,6 +649,14 @@ esp_err_t AudioManager::apply_all_eq_and_delays_locked() {
         if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
             ESP_LOGE(kTag, "Echec volume analogique %c : %s", ch == 0 ? 'G' : 'D', esp_err_to_name(err));
             return err;
+        }
+    }
+
+    // Volume / balance / mute : la nouvelle map peut avoir (ou perdre) le volume maître DSP
+    {
+        esp_err_t err = apply_volume_locked(vol_copy, bal_copy);
+        if (err != ESP_OK) {
+            ESP_LOGW(kTag, "Volume non reapplique : %s", esp_err_to_name(err));
         }
     }
 

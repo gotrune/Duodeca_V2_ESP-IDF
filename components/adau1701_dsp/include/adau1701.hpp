@@ -29,7 +29,14 @@ inline constexpr uint16_t kDelay3 = 34;
 inline constexpr uint16_t kSourceMux = 40;
 inline constexpr uint16_t kVolAnalogL = 48;
 inline constexpr uint16_t kVolAnalogR = 49;
+// Volume maître G/D (gain du DSP) : quand la map les porte, le volume et la balance passent par
+// ces blocs (sortie analogique comprise) et les TAS5760M restent à 0 dB.
+inline constexpr uint16_t kVolMasterL = 50;
+inline constexpr uint16_t kVolMasterR = 51;
 }  // namespace role_id
+
+/** Niveau (dB) en dessous duquel le volume maître écrit un gain nul (mute). */
+inline constexpr float kMasterMuteDb = -120.0f;
 
 inline constexpr uint16_t kParamRamWords = 1024;
 inline constexpr int32_t kMaxDelayTicks = 2048;
@@ -188,6 +195,16 @@ public:
 
     /** @brief true si la map active porte le rôle de volume analogique de la voie (0 = G, 1 = D). */
     bool has_analog_volume(uint8_t channel) const;
+
+    /** @brief true si la map active porte au moins un rôle de volume maître (50 / 51). */
+    bool has_master_volume() const;
+
+    /**
+     * @brief Écrit le volume maître G/D (rôles 50/51, mot 0 du bloc, gain linéaire 5.23).
+     *        Un niveau <= kMasterMuteDb écrit 0 (coupé). Sans journal si le rôle est absent :
+     *        ESP_ERR_NOT_SUPPORTED si aucune des deux voies n'existe dans la map.
+     */
+    esp_err_t set_master_volume_db(float left_db, float right_db);
 
     /**
      * @brief Écriture sécurisée via registres Safeload (0x0810..0x0819).

@@ -196,6 +196,8 @@ private:
     bool ctrl_dirty_ = false;
     int64_t ctrl_dirty_since_ms_ = 0;
     mutable SemaphoreHandle_t ctrl_mutex_ = nullptr;
+    // Sérialise apply_all_controls (tampon statique des mots de contrôles multi-mots)
+    SemaphoreHandle_t apply_mutex_ = nullptr;
     std::atomic<uint32_t> ctrl_gen_{0};
 
     // Entrée physique (0..3) -> entrée du sélecteur DSP (HmiSource.mux_index de la map)

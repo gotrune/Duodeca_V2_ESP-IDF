@@ -78,7 +78,19 @@ public:
                                        uint32_t timeout_ms = 100);
 
     esp_err_t select_source(AudioSource source);
+    /**
+     * @brief Volume général et balance. Si la map porte les rôles VOL_MASTER_L/R (50/51), ils
+     *        sont appliqués par ce bloc DSP (sortie analogique comprise) et les TAS5760M restent
+     *        à 0 dB ; sinon, comme avant, par les registres de volume des TAS5760M.
+     */
     esp_err_t set_volume_balance(float vol_db, float bal_db);
+
+    /** @brief Coupe / rétablit le son (bits mute des TAS5760M, et volume maître DSP s'il existe). */
+    esp_err_t set_mute(bool muted);
+    bool is_muted() const { return muted_.load(); }
+
+    /** @brief true si la map active pilote le volume par les rôles VOL_MASTER_L/R. */
+    bool master_volume_in_dsp() const;
     esp_err_t select_sample_rate(SampleRate rate, bool is_boot);
     esp_err_t apply_eq_band(uint8_t band_index, const dsp::EqBandConfig &band);
     esp_err_t apply_all_eq_bands();
@@ -178,6 +190,10 @@ public:
 private:
     esp_err_t select_sample_rate_locked(SampleRate rate, bool is_boot);
     esp_err_t apply_all_eq_and_delays_locked();
+    /** Écrit volume / balance / mute (DSP ou TAS selon la map), verrou audio tenu. */
+    esp_err_t apply_volume_locked(float vol_db, float bal_db);
+
+    std::atomic<bool> muted_{false};
 
     i2s_chan_handle_t tx_handle_ = nullptr;
     bool i2s_running_ = false;

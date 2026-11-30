@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "filter_codec.hpp"
 
 namespace dsproamp::dspmap {
 
@@ -27,7 +28,11 @@ enum class CtrlFamily : uint8_t {
     Bool = 2,     // 0/1 -> 5.23, entier ou signe ±1.0
     Index = 3,    // entier 0..N-1
     DelayMs = 4,  // ms -> échantillons (fs courante), borné par la limite du bloc
+    FilterFreq = 5,  // Hz -> coefficients du filtre recalculés (fs courante), plusieurs mots
 };
+
+/** Mots Parameter RAM au plus pour un contrôle (filtre d'ordre 12 : 30). */
+inline constexpr size_t kCtrlMaxWords = filt::kMaxFilterWords;
 
 enum class CtrlBoolEnc : uint8_t {
     Fixed523 = 0,
@@ -53,6 +58,7 @@ struct CtrlItem {
     CtrlBoolEnc bool_enc = CtrlBoolEnc::Fixed523;
     bool bool_inverted = false;
     uint16_t delay_limit = 0;
+    filt::FilterSpec filter{};
 
     float clamp(float v) const;
 };
@@ -86,7 +92,7 @@ bool build_ctrl_table(const uint8_t *ddmp_buf, size_t len, CtrlTable &out);
  */
 size_t encode_ctrl_value(const CtrlItem &item, float value, float fs_hz, int32_t *out_words, size_t cap);
 
-/** @brief Texte court : « -6.0 dB », « On », « 2 », « 3.5 ms ». */
+/** @brief Texte court : « -6.0 dB », « On », « 2 », « 3.5 ms », « 120 Hz ». */
 void format_ctrl_value(const CtrlItem &item, float value, char *out, size_t out_sz);
 
 }  // namespace dsproamp::dspmap

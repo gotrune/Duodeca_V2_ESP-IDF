@@ -134,6 +134,20 @@ esp_err_t Tas5760mAmp::modify_register_bit(AmpIndex amp, Register reg, uint8_t b
     return write_register(amp, reg_addr, cur);
 }
 
+esp_err_t Tas5760mAmp::set_mute(AmpIndex amp, bool muted) {
+    const size_t idx = static_cast<size_t>(amp);
+    if (idx >= 2) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const uint8_t reg = static_cast<uint8_t>(Register::VolumeCtrlCfg);
+    const uint8_t cur = reg_cache_[idx][reg];
+    const uint8_t next = muted ? static_cast<uint8_t>(cur | 0x03U) : static_cast<uint8_t>(cur & ~0x03U);
+    if (next == cur && present_[idx]) {
+        return ESP_OK;
+    }
+    return write_register(amp, reg, next);
+}
+
 esp_err_t Tas5760mAmp::apply_config(const uint8_t regs[2][kRegCount]) {
     if (regs == nullptr) {
         return ESP_ERR_INVALID_ARG;

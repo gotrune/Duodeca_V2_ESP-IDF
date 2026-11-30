@@ -855,6 +855,40 @@ bool Adau1701Dsp::read_analog_volume_db(uint8_t channel, float *out_db) const {
     return true;
 }
 
+bool Adau1701Dsp::has_master_volume() const {
+    return role_addr(role_id::kVolMasterL, nullptr, nullptr) || role_addr(role_id::kVolMasterR, nullptr, nullptr);
+}
+
+esp_err_t Adau1701Dsp::set_master_volume_db(float left_db, float right_db) {
+    const bool locked = lock_dsp();
+    esp_err_t io_err = ESP_OK;
+    bool any_written = false;
+    const struct {
+        uint16_t rid;
+        float db;
+    } chans[2] = {{role_id::kVolMasterL, left_db}, {role_id::kVolMasterR, right_db}};
+    for (const auto &c : chans) {
+        uint16_t addr = 0;
+        if (!find_role_unlocked(c.rid, &addr, nullptr) || addr >= kParamRamWords) {
+            continue;
+        }
+        int32_t word = 0;
+        if (std::isfinite(c.db) && c.db > kMasterMuteDb) {
+            word = float_to_5_23(std::pow(10.0f, std::min(c.db, 24.0f) / 20.0f));
+        }
+        const esp_err_t e = safeload_write_unlocked(addr, &word, 1);
+        if (e == ESP_OK) {
+            any_written = true;
+        } else if (io_err == ESP_OK) {
+            io_err = e;
+        }
+    }
+    if (locked) {
+        unlock_dsp();
+    }
+    return (io_err != ESP_OK) ? io_err : (any_written ? ESP_OK : ESP_ERR_NOT_SUPPORTED);
+}
+
 esp_err_t Adau1701Dsp::reapply_analog_volume() {
     if (!has_analog_vol_l_ && !has_analog_vol_r_) {
         return ESP_OK;

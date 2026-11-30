@@ -26,6 +26,7 @@ size_t extra_len_for(uint8_t family) {
         case CtrlFamily::Bool: return 2;
         case CtrlFamily::Index: return 0;
         case CtrlFamily::DelayMs: return 2;
+        case CtrlFamily::FilterFreq: return filt::kFilterExtraLen;
         default: return SIZE_MAX;
     }
 }
@@ -133,9 +134,23 @@ bool parse_ctrl_record(const uint8_t *d, size_t len, CtrlTable &out,
         const bool bounds_ok = std::isfinite(it.min) && std::isfinite(it.max) && std::isfinite(it.step) &&
                                std::isfinite(it.def) && it.min <= it.max && it.step > 0.0f &&
                                it.def >= it.min && it.def <= it.max;
-        if (it.id < kCtrlIdBase || it.word_count != 1 || it.addr > ddmp::kMaxParamRamAddr || !bounds_ok ||
-            out.find(it.id) != nullptr || out.owns_addr(it.addr) ||
-            (reserved != nullptr && reserved(it.addr, ctx))) {
+        // Filtre : plusieurs mots, nombre imposé par sa description ; autres familles : 1 mot
+        size_t expected_words = 1;
+        if (it.family == CtrlFamily::FilterFreq) {
+            if (!filt::parse_filter_extra(x, xlen, it.filter)) {
+                out.count = 0;
+                return false;
+            }
+            expected_words = filt::filter_word_count(it.filter);
+        }
+        bool range_free = it.word_count == expected_words && expected_words <= kCtrlMaxWords &&
+                          static_cast<uint32_t>(it.addr) + it.word_count - 1U <= ddmp::kMaxParamRamAddr;
+        for (uint32_t a = it.addr; range_free && a < static_cast<uint32_t>(it.addr) + it.word_count; ++a) {
+            range_free = !out.owns_addr(static_cast<uint16_t>(a)) &&
+                         (reserved == nullptr || !reserved(static_cast<uint16_t>(a), ctx));
+        }
+        if (it.id < kCtrlIdBase || it.addr > ddmp::kMaxParamRamAddr || !bounds_ok || !range_free ||
+            out.find(it.id) != nullptr) {
             out.count = 0;
             return false;
         }
@@ -158,6 +173,7 @@ bool parse_ctrl_record(const uint8_t *d, size_t len, CtrlTable &out,
             case CtrlFamily::DelayMs:
                 it.delay_limit = ddmp::read_le16(x);
                 break;
+            case CtrlFamily::FilterFreq:  // extra déjà lu
             case CtrlFamily::Index:
             default:
                 break;
@@ -235,6 +251,9 @@ size_t encode_ctrl_value(const CtrlItem &item, float value, float fs_hz, int32_t
             out_words[0] = std::clamp<int32_t>(samples, 0, limit);
             return 1;
         }
+        case CtrlFamily::FilterFreq:
+            return filt::encode_filter(item.filter, static_cast<double>(v), static_cast<double>(fs_hz),
+                                       out_words, cap);
         default:
             return 0;
     }
@@ -253,6 +272,9 @@ void format_ctrl_value(const CtrlItem &item, float value, char *out, size_t out_
             break;
         case CtrlFamily::Index:
             std::snprintf(out, out_sz, "%ld", static_cast<long>(std::lround(value)) + 1);
+            break;
+        case CtrlFamily::FilterFreq:
+            std::snprintf(out, out_sz, "%.0f Hz", static_cast<double>(value));
             break;
         case CtrlFamily::DelayMs:
         default:

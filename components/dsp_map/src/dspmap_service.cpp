@@ -397,6 +397,9 @@ esp_err_t DspMapService::init(dsp::Adau1701Dsp *dsp, amp::Tas5760mAmp *amps,
     if (hmi_mutex_ == nullptr) {
         hmi_mutex_ = xSemaphoreCreateMutex();
     }
+    if (apply_mutex_ == nullptr) {
+        apply_mutex_ = xSemaphoreCreateMutex();
+    }
     if (ctrl_mutex_ == nullptr) {
         ctrl_mutex_ = xSemaphoreCreateMutex();
     }
@@ -1316,19 +1319,27 @@ void DspMapService::apply_all_controls() {
     if (dsp_ == nullptr || !dsp_->is_present()) {
         return;
     }
-    // Copies locales : peut être appelé depuis plusieurs tâches (fs, chargement de map)
-    uint16_t addrs[kCtrlMaxItems];
-    int32_t words[kCtrlMaxItems];
+    // Copies locales : peut être appelé depuis plusieurs tâches (fs, chargement de map).
+    // Un contrôle de filtre écrit plusieurs mots (coefficients recalculés à la fs courante).
+    struct Pending {
+        uint16_t addr;
+        uint8_t n;
+        int32_t words[kCtrlMaxWords];
+    };
+    static Pending pending[kCtrlMaxItems];  // hors pile (~8 Ko) ; appels sérialisés par apply_mutex_
+    if (apply_mutex_ != nullptr) {
+        xSemaphoreTake(apply_mutex_, portMAX_DELAY);
+    }
     size_t n = 0;
     const float fs = dsp_->sample_rate_hz();
     if (ctrl_mutex_ != nullptr) {
         xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
     }
     for (uint8_t i = 0; i < ctrl_.count; ++i) {
-        int32_t w = 0;
-        if (encode_ctrl_value(ctrl_.items[i], ctrl_vals_[i], fs, &w, 1) == 1) {
-            addrs[n] = ctrl_.items[i].addr;
-            words[n] = w;
+        const size_t w = encode_ctrl_value(ctrl_.items[i], ctrl_vals_[i], fs, pending[n].words, kCtrlMaxWords);
+        if (w > 0) {
+            pending[n].addr = ctrl_.items[i].addr;
+            pending[n].n = static_cast<uint8_t>(w);
             ++n;
         }
     }
@@ -1336,10 +1347,13 @@ void DspMapService::apply_all_controls() {
         xSemaphoreGive(ctrl_mutex_);
     }
     for (size_t k = 0; k < n; ++k) {
-        const esp_err_t err = dsp_->safeload_write(addrs[k], &words[k], 1);
+        const esp_err_t err = dsp_->safeload_write(pending[k].addr, pending[k].words, pending[k].n);
         if (err != ESP_OK) {
-            ESP_LOGW(kTag, "Controle @0x%03X non ecrit : %s", static_cast<unsigned>(addrs[k]), esp_err_to_name(err));
+            ESP_LOGW(kTag, "Controle @0x%03X non ecrit : %s", static_cast<unsigned>(pending[k].addr), esp_err_to_name(err));
         }
+    }
+    if (apply_mutex_ != nullptr) {
+        xSemaphoreGive(apply_mutex_);
     }
 }
 
@@ -1485,7 +1499,8 @@ bool DspMapService::ctrl_get(uint16_t id, float &out_value) const {
 
 esp_err_t DspMapService::ctrl_set(uint16_t id, float value) {
     uint16_t addr = 0;
-    int32_t word = 0;
+    int32_t words[kCtrlMaxWords]{};
+    size_t n_words = 0;
     float v = 0.0f;
     bool ok = false;
     const float fs = (dsp_ != nullptr) ? dsp_->sample_rate_hz() : 48000.0f;
@@ -1501,7 +1516,8 @@ esp_err_t DspMapService::ctrl_set(uint16_t id, float value) {
         } else if (it.family == CtrlFamily::Index) {
             v = std::round(v);
         }
-        ok = encode_ctrl_value(it, v, fs, &word, 1) == 1;
+        n_words = encode_ctrl_value(it, v, fs, words, kCtrlMaxWords);
+        ok = n_words > 0;
         if (ok) {
             ctrl_vals_[i] = v;
             addr = it.addr;
@@ -1518,9 +1534,9 @@ esp_err_t DspMapService::ctrl_set(uint16_t id, float value) {
 
     esp_err_t err = ESP_OK;
     if (audio_ != nullptr) {
-        err = audio_->write_dsp_params(addr, &word, 1);  // sous verrou audio (pas pendant un rechargement)
+        err = audio_->write_dsp_params(addr, words, n_words);  // sous verrou audio (pas pendant un rechargement)
     } else if (dsp_ != nullptr && dsp_->is_present()) {
-        err = dsp_->safeload_write(addr, &word, 1);
+        err = dsp_->safeload_write(addr, words, n_words);
     }
     char evt[48];
     std::snprintf(evt, sizeof(evt), "EVT:CTRL,%u,%.3f", static_cast<unsigned>(id), static_cast<double>(v));

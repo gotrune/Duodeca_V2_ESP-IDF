@@ -87,6 +87,8 @@ public:
     esp_err_t set_pwm_mode(uint8_t mode);
     esp_err_t set_pbtl_mode(AmpIndex amp, bool enable);
     esp_err_t set_channel_mode(AmpIndex amp, bool left_channel);
+    /** @brief Mute G + D (registre 0x03 bits 0 et 1 ; le fondu du bit 7 est conservé). */
+    esp_err_t set_mute(AmpIndex amp, bool muted);
 
     esp_err_t write_register(AmpIndex amp, uint8_t reg, uint8_t value);
     esp_err_t read_register(AmpIndex amp, uint8_t reg, uint8_t *out_value);
