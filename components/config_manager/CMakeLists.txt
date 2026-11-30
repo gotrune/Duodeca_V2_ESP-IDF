@@ -1,0 +1,13 @@
+idf_component_register(
+    SRCS
+        "src/config_manager.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_hal
+        nvs_flash
+        freertos
+        esp_timer
+        adau1701_dsp
+        tas5760m_amp
+)

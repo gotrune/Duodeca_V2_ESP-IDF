@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "src/dspmap_format.cpp"
+        "src/dspmap_store.cpp"
+        "src/dspmap_service.cpp"
+        "src/hmi_profile.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        esp_partition
+        esp_timer
+        nvs_flash
+        spi_flash
+        freertos
+        adau1701_dsp
+        tas5760m_amp
+        audio_manager
+        config_manager
+)

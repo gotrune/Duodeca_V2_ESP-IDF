@@ -1,0 +1,29 @@
+idf_component_register(
+    SRCS
+        "src/st7796_spi.cpp"
+        "src/xpt2046_touch.cpp"
+        "src/lcd16x2_pcf8574.cpp"
+        "src/ui_theme.cpp"
+        "src/ui_components.cpp"
+        "src/display_ui.cpp"
+        "src/ui_map_view.cpp"
+        "src/ui_pages/pages_main_audio.cpp"
+        "src/ui_pages/pages_config_diag.cpp"
+        "src/ui_pages/pages_calib_keyboards.cpp"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "src"
+    REQUIRES
+        board_hal
+        config_manager
+        adau1701_dsp
+        audio_manager
+        tas5760m_amp
+        bt_subsystem
+        dsp_map
+        input_manager
+        driver
+        freertos
+        esp_timer
+)

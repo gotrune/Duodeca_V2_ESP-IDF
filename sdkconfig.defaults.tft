@@ -1,0 +1,15 @@
+# ==============================================================================
+# DSPROAMP / DUODECA — Configuration SPÉCIFIQUE Variante TFT ST7796 Tactile
+# ==============================================================================
+
+CONFIG_DSPROAMP_HW_TFT_TOUCH=y
+# CONFIG_DSPROAMP_HW_LCD_2X16 is not set
+
+# Bus I2S0 (brochage PCB TFT final)
+CONFIG_DSPROAMP_I2S_BCLK_GPIO=26
+CONFIG_DSPROAMP_I2S_WS_GPIO=25
+CONFIG_DSPROAMP_I2S_DOUT_GPIO=27
+
+# Bus SPI2 ST7796 (80 MHz / 4 = 20 MHz, 50/50% duty) & Tactile XPT2046 (2.5 MHz)
+CONFIG_DSPROAMP_TFT_SPI_FREQ_HZ=20000000
+CONFIG_DSPROAMP_TOUCH_SPI_FREQ_HZ=2500000

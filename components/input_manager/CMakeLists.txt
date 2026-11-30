@@ -1,0 +1,14 @@
+idf_component_register(
+    SRCS
+        "src/rotary_encoder.cpp"
+        "src/button_handler.cpp"
+        "src/ir_remote_rmt.cpp"
+        "src/input_manager.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_hal
+        driver
+        freertos
+        esp_timer
+)

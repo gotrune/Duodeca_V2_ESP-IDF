@@ -1,0 +1,15 @@
+# ESP-IDF & PlatformIO build outputs
+build/
+.pio/
+managed_components/
+sdkconfig.old
+*.bin
+*.elf
+*.map
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

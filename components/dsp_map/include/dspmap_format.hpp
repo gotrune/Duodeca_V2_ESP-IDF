@@ -1,0 +1,154 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace dsproamp::dspmap::ddmp {
+
+inline constexpr uint8_t kMagic[4] = {'D', 'D', 'M', 'P'};
+inline constexpr uint16_t kVersion = 2;        // version écrite par l'appli (DDMP v2 auto-descriptive)
+inline constexpr uint16_t kVersionMin = 1;     // les maps v1 restent acceptées
+inline constexpr uint16_t kHeaderSize = 64;
+inline constexpr size_t kMaxMapSize = 32768;   // = taille d'un slot flash (partition dspmap 2 x 32 Ko)
+inline constexpr uint16_t kMaxParamRamAddr = 0x03FF;
+inline constexpr uint8_t kMaxSampleRateMode = 1;  // 0 = 44,1/48 kHz, 1 = 88,2/96 kHz (pas de 192 kHz)
+
+inline constexpr uint8_t kFlagHasRoles = 0x01;
+inline constexpr uint8_t kFlagHasMeta = 0x02;
+inline constexpr uint8_t kFlagHasDesign = 0x04;
+inline constexpr uint8_t kFlagHasHmi = 0x08;
+
+enum class RecordType : uint8_t {
+    Write = 1,
+    Delay = 2,
+    Role = 3,
+    Meta = 4,    // charge DSP + familles de fréquences autorisées (20 octets)
+    Design = 5,  // schéma compressé (zlib + JSON) : stocké tel quel, jamais interprété
+    Hmi = 6,     // description de l'écran (libellés, rôles présents, valeurs initiales) : hmi_profile.hpp
+};
+
+inline constexpr uint16_t kMaxHmiRecordLen = 2048;
+
+inline constexpr uint16_t kRoleV1Len = 4;  // role_id, word_count
+inline constexpr uint16_t kRoleV2Len = 6;  // role_id, word_count, limit
+inline constexpr uint16_t kMetaLen = 20;
+
+/** @brief Familles de fréquences autorisées par une map (champ META.max_rate_family). */
+inline constexpr uint8_t kRateFamily48kOnly = 0;   // programme > 512 instructions
+inline constexpr uint8_t kRateFamilyUpTo96k = 1;
+
+struct DdmpHeader {
+    char magic[4] = {};
+    uint16_t version = 0;
+    uint16_t header_size = 0;
+    uint32_t payload_len = 0;
+    uint32_t payload_crc32 = 0;
+    uint32_t seq = 0;
+    uint8_t sample_rate_mode = 0;
+    uint8_t flags = 0;
+    uint16_t role_count = 0;
+    char name[32] = {};
+    uint32_t header_crc32 = 0;
+    uint32_t reserved = 0;
+};
+
+/** @brief Contenu de l'enregistrement META (absent des maps v1 : valeurs permissives). */
+struct DdmpMeta {
+    bool present = false;
+    uint16_t instructions_used = 0;
+    uint16_t data_ram_used = 0;
+    uint16_t param_ram_used = 0;
+    uint32_t compile_fs = 48000;
+    uint8_t sample_rate_mode = 0;
+    uint8_t max_rate_family = kRateFamilyUpTo96k;
+    uint32_t design_crc32 = 0;
+};
+
+/** @brief Position des enregistrements utiles dans un buffer DDMP validé (offsets absolus). */
+struct DdmpLayout {
+    size_t params_data_offset = 0;  // données du WRITE @0x0000 ws=4 (0 si absent)
+    size_t params_data_len = 0;
+    size_t meta_data_offset = 0;    // données META (0 si absent)
+    size_t design_rec_offset = 0;   // en-tête de l'enregistrement DESIGN (0 si absent)
+    size_t design_data_offset = 0;
+    size_t design_data_len = 0;
+    size_t hmi_rec_offset = 0;      // en-tête de l'enregistrement HMI (0 si absent)
+    size_t hmi_data_offset = 0;
+    size_t hmi_data_len = 0;
+};
+
+enum class ValidateError : uint8_t {
+    Ok = 0,
+    NullArg,
+    TooSmall,
+    TooLarge,
+    BadMagic,
+    BadVersion,
+    BadHeaderSize,
+    BadSize,
+    BadSampleRateMode,
+    BadHeaderCrc,
+    BadPayloadCrc,
+    BadRecord,
+    RoleCountMismatch,
+};
+
+/** @brief CRC-32 logiciel standard (polynôme 0xEDB88320, init 0xFFFFFFFF, xor final 0xFFFFFFFF). */
+uint32_t crc32_update(uint32_t running_crc, const uint8_t *data, size_t len);
+uint32_t crc32(const uint8_t *data, size_t len);
+
+/** @brief Chaîne courte décrivant une erreur de validation DDMP (pour logs/réponses). */
+const char *validate_error_str(ValidateError err);
+
+/**
+ * @brief Parse et valide uniquement l'en-tête fixe de 64 octets (incluant header_crc32).
+ *        N'accède pas au payload.
+ */
+ValidateError parse_and_validate_header(const uint8_t *buf, size_t buf_len, DdmpHeader &out_hdr);
+
+/**
+ * @brief Validation stricte complète d'un buffer DDMP v1/v2 (en-tête, taille max, CRC,
+ *        enregistrements WRITE/DELAY/ROLE/META/DESIGN et role_count).
+ */
+ValidateError validate_ddmp(const uint8_t *buf, size_t buf_len,
+                            DdmpHeader *out_hdr = nullptr,
+                            uint16_t *out_record_count = nullptr);
+
+/** @brief Localise params / META / DESIGN dans un buffer DDMP déjà validé. */
+void locate_records(const uint8_t *buf, size_t buf_len, DdmpLayout &out_layout);
+
+/** @brief Lit l'enregistrement META (valeurs par défaut permissives si absent). */
+DdmpMeta read_meta(const uint8_t *buf, size_t buf_len);
+
+/**
+ * @brief Met à jour le champ seq (offset 16 LE) et recalcule header_crc32 (octets 0..55).
+ */
+void update_header_seq_and_crc(uint8_t *buf, size_t buf_len, uint32_t new_seq);
+
+/**
+ * @brief Recalcule payload_crc32 (offset 12), payload_len (offset 8), flags et header_crc32
+ *        après une modification en place du payload.
+ */
+void refresh_crcs(uint8_t *buf, size_t buf_len);
+
+/**
+ * @brief Extrait un nom sans virgules ni caractères de contrôle pour DSPMAP:INFO.
+ */
+void sanitize_name(const char (&raw_name)[32], char *out, size_t out_sz);
+
+/**
+ * @brief Remplace (ou ajoute) l'unique enregistrement de type `type` d'une map validée :
+ *        les autres enregistrements sont recopiés dans l'ordre, le nouveau est placé à la fin.
+ *        `out` doit pouvoir contenir `buf_len + 6 + data_len` octets. Retourne la nouvelle
+ *        taille (0 si erreur). Les CRC ne sont PAS recalculés (voir refresh_crcs).
+ */
+size_t replace_record(const uint8_t *buf, size_t buf_len, RecordType type,
+                      const uint8_t *data, uint16_t data_len, uint8_t *out, size_t out_cap);
+
+/** @brief Écriture little-endian utilitaire. */
+void write_le16(uint8_t *p, uint16_t val);
+void write_le32(uint8_t *p, uint32_t val);
+uint16_t read_le16(const uint8_t *p);
+uint32_t read_le32(const uint8_t *p);
+
+}  // namespace dsproamp::dspmap::ddmp

@@ -1,0 +1,15 @@
+idf_component_register(
+    SRCS
+        "src/audio_manager.cpp"
+        "src/usb_rate_sync.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_hal
+        driver
+        freertos
+        adau1701_dsp
+        tas5760m_amp
+        si5351_clock
+        config_manager
+)

@@ -1,0 +1,9 @@
+idf_component_register(
+    SRCS
+        "src/si5351.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_hal
+        driver
+)

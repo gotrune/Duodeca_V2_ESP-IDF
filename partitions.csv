@@ -1,0 +1,8 @@
+# Table de partitionnement Flash 4 Mo — DUODECA / DSPROAMP (ESP-IDF)
+# Remplace l'ancien SPIFFS par un NVS dédié, deux partitions OTA et dspmap (64 Ko).
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+ota_0,    app,  ota_0,    0x10000,  0x1f0000,
+ota_1,    app,  ota_1,    0x200000, 0x1f0000,
+dspmap,   data, 0x40,     0x3f0000, 0x10000,

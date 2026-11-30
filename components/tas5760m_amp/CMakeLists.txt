@@ -1,0 +1,10 @@
+idf_component_register(
+    SRCS
+        "src/tas5760m.cpp"
+        "src/tas5760m_faults.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_hal
+        driver
+)

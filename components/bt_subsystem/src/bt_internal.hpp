@@ -1,0 +1,41 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include "bt_subsystem.hpp"
+#include "command_protocol.hpp"
+#include "esp_err.h"
+
+namespace dsproamp::bt::detail {
+
+BtSubsystem *active_instance();
+void set_active_instance(BtSubsystem *instance);
+
+void enqueue_command(protocol::CommandChannel channel, const char *data, size_t len);
+
+void update_a2dp_connected(bool connected);
+void update_playback_state(bool playing);
+void update_metadata_field(uint8_t attr_id, const uint8_t *text, int len);
+void clear_metadata();
+bool is_playing_cached();
+
+// Sous-module AVRCP 1.6 (bt_avrcp.cpp)
+esp_err_t avrcp_init();
+esp_err_t avrcp_deinit();
+esp_err_t avrcp_send_passthrough(uint8_t key_code);
+bool avrcp_is_connected();
+
+// Sous-module BLE GATT Server Nordic UART Service (ble_gatts_nus.cpp)
+esp_err_t ble_nus_init(const char *device_name);
+esp_err_t ble_nus_deinit();
+esp_err_t ble_nus_update_name(const char *new_name);
+esp_err_t ble_nus_send(const uint8_t *data, size_t len);
+bool ble_nus_is_connected();
+
+// Sous-module Classic Bluetooth SPP (bt_spp.cpp)
+esp_err_t spp_init();
+esp_err_t spp_deinit();
+esp_err_t spp_send(const uint8_t *data, size_t len);
+bool spp_is_connected();
+
+}  // namespace dsproamp::bt::detail

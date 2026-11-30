@@ -1,0 +1,23 @@
+idf_component_register(
+    SRCS
+        "main.cpp"
+        "system_init.cpp"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        nvs_flash
+        esp_system
+        esp_timer
+        freertos
+        board_hal
+        adau1701_dsp
+        dsp_map
+        tas5760m_amp
+        si5351_clock
+        audio_manager
+        bt_subsystem
+        input_manager
+        display_ui
+        config_manager
+        command_protocol
+)

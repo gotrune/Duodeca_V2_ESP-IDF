@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "src/command_parser.cpp"
+        "src/command_dispatcher.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        freertos
+        driver
+        esp_timer
+        board_hal
+        audio_manager
+        bt_subsystem
+        config_manager
+        adau1701_dsp
+        dsp_map
+        tas5760m_amp
+        display_ui
+)

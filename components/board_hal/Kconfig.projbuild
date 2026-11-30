@@ -1,0 +1,117 @@
+menu "DSPROAMP / DUODECA Configuration"
+
+    choice DSPROAMP_HW_VARIANT
+        prompt "Variante materielle cible"
+        default DSPROAMP_HW_TFT_TOUCH
+        help
+            Selectionne la déclinaison matérielle et l'interface d'affichage.
+
+        config DSPROAMP_HW_TFT_TOUCH
+            bool "TFT ST7796 480x320 Tactile + IR"
+            help
+                Carte principale avec écran tactile SPI ST7796/XPT2046 et récepteur IR KY-022.
+
+        config DSPROAMP_HW_LCD_2X16
+            bool "LCD 16x2 I2C (PCF8574)"
+            help
+                Variante façade avec afficheur caractère 16x2 I2C (PCF8574) et 3 boutons.
+    endchoice
+
+    menu "Bus I2C"
+        config DSPROAMP_I2C0_FREQ_HZ
+            int "Frequence I2C0 principal (Hz)"
+            range 100000 400000
+            default 400000
+            help
+                Fréquence du bus I2C0 (ADAU1701 0x34, Si5351 0x60, TAS5760M 0x6C/0x6D).
+
+        config DSPROAMP_I2C1_FREQ_HZ
+            int "Frequence I2C1 LCD 16x2 (Hz)"
+            depends on DSPROAMP_HW_LCD_2X16
+            range 50000 400000
+            default 100000
+            help
+                Fréquence du bus I2C1 dédié au contrôleur LCD PCF8574.
+
+        config DSPROAMP_LCD_I2C_ADDR
+            hex "Adresse I2C 7-bit du PCF8574 (LCD 16x2)"
+            depends on DSPROAMP_HW_LCD_2X16
+            range 0x20 0x3F
+            default 0x3F
+            help
+                Adresse 7-bit de l'expander I2C (typiquement 0x3F ou 0x27).
+    endmenu
+
+    menu "Bus I2S Audio (BT vers ADAU1701)"
+        config DSPROAMP_I2S_BCLK_GPIO
+            int "GPIO I2S BCLK (SCLK)"
+            range 0 33
+            default 26 if DSPROAMP_HW_TFT_TOUCH
+            default 14 if DSPROAMP_HW_LCD_2X16
+            help
+                Par défaut : GPIO 26 sur schéma PCB final TFT (GPIO 14 sur LCD 16x2).
+
+        config DSPROAMP_I2S_WS_GPIO
+            int "GPIO I2S WS / LRCLK"
+            range 0 33
+            default 25
+
+        config DSPROAMP_I2S_DOUT_GPIO
+            int "GPIO I2S DOUT (SDIN vers DSP/ASRC)"
+            range 0 33
+            default 27 if DSPROAMP_HW_TFT_TOUCH
+            default 26 if DSPROAMP_HW_LCD_2X16
+            help
+                Par défaut : GPIO 27 sur schéma PCB final TFT (GPIO 26 sur LCD 16x2).
+
+        config DSPROAMP_I2S_SAMPLE_RATE
+            int "Frequence d'echantillonnage I2S par defaut (Hz)"
+            range 44100 96000
+            default 44100
+    endmenu
+
+    menu "Bus SPI (ST7796 & XPT2046)"
+        depends on DSPROAMP_HW_TFT_TOUCH
+
+        config DSPROAMP_TFT_SPI_FREQ_HZ
+            int "Frequence SPI ecriture ST7796 (Hz)"
+            range 4000000 40000000
+            default 20000000
+            help
+                Diviseur pair 80 MHz / 4 = 20 MHz (rapport cyclique 50/50%, impulsion 25 ns > 15 ns min ST7796S).
+
+        config DSPROAMP_TOUCH_SPI_FREQ_HZ
+            int "Frequence SPI tactile XPT2046 (Hz)"
+            range 500000 4000000
+            default 2500000
+    endmenu
+
+    menu "Bluetooth Dual Mode"
+        config DSPROAMP_BT_DEFAULT_NAME
+            string "Nom Bluetooth par defaut"
+            default "Duodeca"
+
+        config DSPROAMP_BT_AUDIO_RINGBUF_SIZE
+            int "Taille RingBuffer audio A2DP (octets)"
+            range 8192 65536
+            default 32768
+            help
+                Réserve tampon en SRAM interne (~180 ms à 44.1 kHz stéréo 16-bit pour 32768 o).
+
+        config DSPROAMP_BT_ENABLE_SPP
+            bool "Activer Bluetooth Classic SPP (Android / PC)"
+            default y
+    endmenu
+
+    menu "Debug & Diagnostic"
+        config DSPROAMP_DEBUG_DISPLAY
+            bool "Activer le debug serie affichage ST7796 / tactile XPT2046 (UI_DBG)"
+            default n
+            help
+                Active les traces serie de diagnostic de l'affichage (erreurs SPI/DMA,
+                fenetres hors-bornes, FPS, durees min/avg/max de trame, marge de pile
+                ui_render, integrite Heap et evenements tactiles). Peut aussi etre active
+                a la compilation via -DDEBUG_DISPLAY ou -DDEBUG_LCD.
+    endmenu
+
+endmenu

@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "src/bt_a2dp_sink.cpp"
+        "src/bt_avrcp.cpp"
+        "src/ble_gatts_nus.cpp"
+        "src/bt_spp.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_hal
+        audio_manager
+        command_protocol
+        freertos
+        esp_ringbuf
+        bt
+)
