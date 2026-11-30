@@ -32,6 +32,10 @@ struct UiMapView {
     uint16_t delay_limits[3] = {};
     char delay_labels[3][17] = {};
 
+    uint8_t vol_count = 0;        // volumes analogiques DSP présents (rôles 48/49)
+    uint8_t vol_channels[2] = {};  // 0 = G (rôle 48), 1 = D (rôle 49)
+    char vol_labels[2][17] = {};
+
     uint8_t source_count = 0;
     uint8_t source_phys[4] = {};  // AppConfig.src (0=Ana, 1=BT, 2=USB, 3=SPDIF)
     char source_labels[4][17] = {};
@@ -53,6 +57,10 @@ const char *mv_delay_label(int slot);
 uint8_t mv_delay_cell(int slot);
 /** @brief Délai max (ms) du tampon réel du bloc à la fréquence `framerate` (0..3). */
 float mv_delay_max_ms(int slot, uint8_t framerate);
+
+const char *mv_vol_label(int slot);
+/** @brief Voie (0 = G, 1 = D) du volume analogique n° `slot`, 0xFF si absent. */
+uint8_t mv_vol_channel(int slot);
 
 /** @brief Source suivante / précédente parmi celles de la map. */
 uint8_t mv_step_source(uint8_t cur_phys, int dir);

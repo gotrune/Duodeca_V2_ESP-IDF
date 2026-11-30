@@ -40,7 +40,7 @@ idf.py -p COM6 flash monitor
 | `input_manager` | Encodeur rotatif matériel (`pulse_cnt`), boutons anti-rebond, récepteur IR NEC (`rmt_rx`) | **Implémenté (Phase 1)** |
 | `display_ui` | Bus SPI2 DMA ST7796 (`spi_master`), tactile XPT2046, thèmes, squelette LCD 16x2 & 13 pages | **SPI/Touch Phase 1 prêts** / UI Phase 6 |
 | `adau1701_dsp` | Tables firmware SigmaStudio exactes, pilote I2C `0x34`, chargeur `DDMP v1/v2`, map d'usine DDMP embarquée, copie de la Parameter RAM, table de rôles, biquads RBJ 5.23 & Safeload | **Implémenté (v1.2.0)** |
-| `dsp_map` | Format `DDMP v2` (META, DESIGN, rôles avec limite) + CRC-32, stockage Flash double-slot A/B (`dspmap`), NVS `use_flash`, service `DSPMAP:`/`DSPPARAM:`/`DSPDESIGN:` (relecture, COMMIT, événements `EVT:*`) | **Implémenté (v1.2.0)** |
+| `dsp_map` | Format `DDMP v2` (META, DESIGN, rôles avec limite) + CRC-32, stockage Flash double-slot A/B (`dspmap`), NVS `use_flash`, service `DSPMAP:`/`DSPPARAM:`/`CTRL:` (relecture, `UPDATE` sans rechargement, contrôles génériques REC_CTRL mémorisés en NVS, événements `EVT:*`) — le firmware ne modifie jamais une map | **Implémenté (v1.2.0)** |
 | `tas5760m_amp` | Pilote double ampli Classe D (`0x6C`, `0x6D`), diagnostic CLKE/OCE/DCE/OTE | Squelette Phase 2 |
 | `si5351_clock` | Synthétiseur d'horloge `0x60` (8 MHz STM32, 11.2896 / 12.288 MHz MCLK) | Squelette Phase 2 |
 | `bt_subsystem` | Bluedroid Dual Mode : A2DP Sink + RingBuffer 32 Ko, AVRCP 1.6, BLE NUS, SPP | Squelette Phase 3 |

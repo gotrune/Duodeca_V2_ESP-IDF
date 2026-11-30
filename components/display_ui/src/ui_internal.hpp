@@ -28,6 +28,9 @@ inline constexpr int kEqType = 14;
 inline constexpr int kDelay1 = 9;
 inline constexpr int kDelay2 = 10;
 inline constexpr int kDelay3 = 11;
+
+inline constexpr int kAnaVol1 = 18;  // volume analogique, emplacement 0 de la map
+inline constexpr int kAnaVol2 = 19;  // volume analogique, emplacement 1 de la map
 }  // namespace param_id
 
 inline constexpr uint16_t kColorBlack = 0x0000;
@@ -124,7 +127,23 @@ struct UiState {
     uint8_t delay_last_fs = 255;
     int delay_last_sel = -1;
 
+    // Page AnalogVolume
+    int selected_avol_index = 0;
+    bool avol_linked = true;  // G et D réglés ensemble (si les deux rôles existent)
+    float avol_last_vals[2] = {-999.0f, -999.0f};
+    int avol_last_sel = -1;
+    bool avol_last_linked = false;
+
+    // Page Modules (contrôles génériques de la map)
+    int mod_sel = 0;
+    int mod_first = 0;
+    float mod_last_vals[4] = {};
+    int mod_last_sel = -1;
+    int mod_last_first = -1;
+    uint32_t mod_last_gen = 0;
+
     // Page Config
+    bool cfg_has_modules = false;
     int cfg_last_ir_idx = -1;
     bool cfg_last_ir_active = false;
 
@@ -295,6 +314,24 @@ void page_delay_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const Ui
 void page_delay_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 bool page_delay_touch(int16_t x, int16_t y, St7796Spi &tft, const UiTheme &theme,
                       UiState &s, const UiServices &svc);
+
+void page_avol_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
+void page_avol_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
+bool page_avol_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
+/** @brief Règle le volume analogique de l'emplacement `slot` (et l'autre voie si liées). */
+void avol_adjust(UiState &s, const UiServices &svc, int slot, float delta_db);
+/** @brief Page « secondaire » du bouton DELAY de l'accueil : Delay si la map a des délais,
+ *         sinon AnalogVolume si elle a des volumes analogiques, sinon Main. */
+PageId delay_or_volume_page();
+
+// Page Modules (pages_modules.cpp)
+void page_modules_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
+void page_modules_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
+bool page_modules_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
+/** @brief Règle le contrôle n° `index` de `steps` pas (booléen : >0 = On, <0 = Off). */
+void modules_adjust(UiState &s, const UiServices &svc, int index, int steps);
+/** @brief Contrôle suivant / précédent (boucle). */
+void modules_select(UiState &s, const UiServices &svc, int dir);
 
 // Pages Config & Diagnostics (pages_config_diag.cpp)
 void page_config_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);

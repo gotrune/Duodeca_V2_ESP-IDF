@@ -188,6 +188,10 @@ esp_err_t CommandDispatcher::start_task(BaseType_t core_id, UBaseType_t priority
     if (services_.audio != nullptr) {
         services_.audio->set_event_callback(&CommandDispatcher::audio_event_cb, this);
     }
+    if (services_.dsp_map != nullptr) {
+        // EVT:CTRL,<id>,<valeur> : contrôle réglé depuis l'écran ou une autre appli
+        services_.dsp_map->set_event_callback(&CommandDispatcher::audio_event_cb, this);
+    }
     if (services_.config != nullptr) {
         services_.config->set_change_callback(&CommandDispatcher::config_change_cb, this);
     }
@@ -281,9 +285,9 @@ void CommandDispatcher::task_loop() {
         }
         poll_uart_rx();
         drain_events();
-        // Sauvegarde automatique des paramètres DSP modifiés (3 s après la dernière écriture)
-        if (services_.dsp_map != nullptr && services_.dsp_map->poll(esp_timer_get_time() / 1000)) {
-            post_event("EVT:MAP");
+        // Sauvegarde différée en NVS des contrôles réglés (la map n'est jamais modifiée)
+        if (services_.dsp_map != nullptr) {
+            services_.dsp_map->poll(esp_timer_get_time() / 1000);
         }
     }
 
@@ -378,6 +382,26 @@ esp_err_t CommandDispatcher::process_line(CommandChannel channel, const char *li
         ESP_LOGI(kTag, "[CMD %s] '%s'", channel_name(channel), line);
     }
 
+    // Contrôles génériques de la map : CTRL:LIST / GET / SET (réponses multi-lignes)
+    if (starts_with_ci_prefix(line, "CTRL:")) {
+        ReplyWriter out(channel, services_.bt);
+        if (services_.dsp_map == nullptr) {
+            out.printf_line("CTRL:ERR,SERVICE_UNAVAILABLE\n");
+            return ESP_ERR_INVALID_STATE;
+        }
+        auto emit = [](const char *l, void *ctx) {
+            static_cast<ReplyWriter *>(ctx)->write_raw(l, std::strlen(l));
+        };
+        const esp_err_t err = services_.dsp_map->handle_ctrl(line, emit, &out);
+        out.flush();
+        if (err != ESP_OK) {
+            taskENTER_CRITICAL(&stats_lock_);
+            ++stats_.errors;
+            taskEXIT_CRITICAL(&stats_lock_);
+        }
+        return err;
+    }
+
     // Interception DSPMAP: / DSPPARAM: / DSPDESIGN: avant CommandParser::parse
     // (car ParsedCommand::text_arg[64] et parse_numeric_payload sont trop courts pour DATA).
     if (starts_with_ci_prefix(line, "DSPMAP:") || starts_with_ci_prefix(line, "DSPPARAM:") ||
@@ -404,8 +428,7 @@ esp_err_t CommandDispatcher::process_line(CommandChannel channel, const char *li
         const bool map_changed = starts_with_ci_prefix(line, "DSPMAP:LOAD") ||
                                  starts_with_ci_prefix(line, "DSPMAP:DEFAULT") ||
                                  starts_with_ci_prefix(line, "DSPMAP:SAVE") ||
-                                 starts_with_ci_prefix(line, "DSPDESIGN:END") ||
-                                 starts_with_ci_prefix(line, "DSPPARAM:COMMIT");
+                                 starts_with_ci_prefix(line, "DSPMAP:UPDATE");
         if (err == ESP_OK && map_changed) {
             post_event("EVT:MAP");
         }
@@ -550,7 +573,7 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
                 return err;
             }
             if (cmd.module == 4) {
-                if (services_.dsp == nullptr) {
+                if (services_.audio == nullptr) {
                     return ESP_ERR_INVALID_STATE;
                 }
                 if (cmd.select < 1 || cmd.select > 3) {
@@ -560,7 +583,8 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
                     return ESP_ERR_INVALID_ARG;
                 }
                 const float gdb = std::clamp(cmd.value, -80.0f, 24.0f);
-                esp_err_t err = services_.dsp->set_analog_volume_db(
+                // Via AudioManager : valeur mémorisée (NVS) et partagée avec l'écran de l'ampli
+                esp_err_t err = services_.audio->set_analog_volume_db(
                     static_cast<uint8_t>(cmd.select), gdb);
                 out.printf_line("Vol analogique: %.1f dB\n", static_cast<double>(gdb));
                 return err;
@@ -914,6 +938,17 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
                             static_cast<double>(snap.delays_ms[0]),
                             static_cast<double>(snap.delays_ms[1]),
                             static_cast<double>(snap.delays_ms[2]));
+            // Volume analogique DSP G/D (rôles 48/49) : « nan » si la map n'a pas le rôle.
+            // Ligne ajoutée : les applis anciennes l'ignorent (format global à 7 champs).
+            {
+                float av[2] = {NAN, NAN};
+                for (uint8_t ch = 0; ch < 2; ++ch) {
+                    if (services_.audio != nullptr) {
+                        services_.audio->analog_volume_db(ch, av[ch]);
+                    }
+                }
+                out.printf_line("avol, %.1f, %.1f\n", static_cast<double>(av[0]), static_cast<double>(av[1]));
+            }
             out.printf_line("Fin\n");
 
             constexpr uint8_t kKeyAmpRegs[9] = {0x00, 0x01, 0x02, 0x03, 0x04,

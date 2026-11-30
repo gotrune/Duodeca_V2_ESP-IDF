@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include "adau1701.hpp"
 #include "tas5760m.hpp"
 
@@ -22,6 +23,7 @@ inline constexpr const char *kBtName = "bt_name";
 inline constexpr const char *kLcdCfg = "lcd_cfg";
 inline constexpr const char *kTouchCal = "touch_cal";
 inline constexpr const char *kSchemaVersion = "cfg_ver";
+inline constexpr const char *kAnalogVol = "avol";   // blob float[2] : volume analogique DSP G/D (rôles 48/49)
 // Réglages par map DSP (EQ, délais, source) : les clés globales ci-dessus contiennent ceux de
 // la map active ; ceux des autres maps sont rangés sous "mp_<profile_id hex>" (MapSettingsBlob).
 inline constexpr const char *kMapActive = "mp_active";   // u32 : profile_id de la map active
@@ -44,6 +46,9 @@ struct TouchCalibration {
     uint16_t cal_data[5] = {};
 };
 
+inline constexpr float kAnalogVolMinDb = -80.0f;
+inline constexpr float kAnalogVolMaxDb = 24.0f;
+
 struct AppConfig {
     dsp::EqBandConfig eq_bands[dsp::kNumEqBands]{};
     float volume_general_db = -20.0f;
@@ -51,6 +56,12 @@ struct AppConfig {
     uint8_t src = 1;        // 0=Analogique, 1=Bluetooth, 2=USB, 3=SPDIF
     uint8_t framerate = 1;  // 0=44.1k, 1=48k, 2=88.2k, 3=96k
     float delays_ms[3] = {1.0f, 1.0f, 1.0f};
+    /**
+     * Volume analogique DSP G/D (dB, rôles VOL_ANALOG_L/R). NaN = jamais réglé par
+     * l'utilisateur : la valeur compilée dans la map active est conservée.
+     */
+    float analog_vol_db[2] = {std::numeric_limits<float>::quiet_NaN(),
+                              std::numeric_limits<float>::quiet_NaN()};
     uint8_t amp_regs[2][amp::kRegCount]{};
     char bt_name[52] = {};
     LcdConfig lcd{};
@@ -79,7 +90,8 @@ enum class SaveMask : uint32_t {
     BtName = 1U << 7,
     LcdCfg = 1U << 8,
     TouchCal = 1U << 9,
-    All = 0x03FFU,
+    AnalogVol = 1U << 10,
+    All = 0x07FFU,
 };
 
 inline SaveMask operator|(SaveMask a, SaveMask b) {

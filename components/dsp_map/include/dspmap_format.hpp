@@ -17,6 +17,7 @@ inline constexpr uint8_t kFlagHasRoles = 0x01;
 inline constexpr uint8_t kFlagHasMeta = 0x02;
 inline constexpr uint8_t kFlagHasDesign = 0x04;
 inline constexpr uint8_t kFlagHasHmi = 0x08;
+inline constexpr uint8_t kFlagHasCtrl = 0x10;
 
 enum class RecordType : uint8_t {
     Write = 1,
@@ -25,9 +26,11 @@ enum class RecordType : uint8_t {
     Meta = 4,    // charge DSP + familles de fréquences autorisées (20 octets)
     Design = 5,  // schéma compressé (zlib + JSON) : stocké tel quel, jamais interprété
     Hmi = 6,     // description de l'écran (libellés, rôles présents, valeurs initiales) : hmi_profile.hpp
+    Ctrl = 7,    // contrôles génériques réglables depuis l'ampli : ctrl_table.hpp
 };
 
 inline constexpr uint16_t kMaxHmiRecordLen = 2048;
+inline constexpr uint16_t kMaxCtrlRecordLen = 4096;
 
 inline constexpr uint16_t kRoleV1Len = 4;  // role_id, word_count
 inline constexpr uint16_t kRoleV2Len = 6;  // role_id, word_count, limit
@@ -108,7 +111,7 @@ ValidateError parse_and_validate_header(const uint8_t *buf, size_t buf_len, Ddmp
 
 /**
  * @brief Validation stricte complète d'un buffer DDMP v1/v2 (en-tête, taille max, CRC,
- *        enregistrements WRITE/DELAY/ROLE/META/DESIGN et role_count).
+ *        enregistrements WRITE/DELAY/ROLE/META/DESIGN/HMI/CTRL et role_count).
  */
 ValidateError validate_ddmp(const uint8_t *buf, size_t buf_len,
                             DdmpHeader *out_hdr = nullptr,
@@ -126,24 +129,20 @@ DdmpMeta read_meta(const uint8_t *buf, size_t buf_len);
 void update_header_seq_and_crc(uint8_t *buf, size_t buf_len, uint32_t new_seq);
 
 /**
- * @brief Recalcule payload_crc32 (offset 12), payload_len (offset 8), flags et header_crc32
- *        après une modification en place du payload.
+ * @brief true si les deux maps (validées) portent le même programme DSP : mêmes
+ *        enregistrements WRITE hors Parameter RAM (core, programme, hw_config), même DELAY
+ *        et même sample_rate_mode. Seuls les paramètres, rôles et méta-données peuvent différer.
  */
-void refresh_crcs(uint8_t *buf, size_t buf_len);
+bool same_dsp_program(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len);
 
 /**
  * @brief Extrait un nom sans virgules ni caractères de contrôle pour DSPMAP:INFO.
  */
 void sanitize_name(const char (&raw_name)[32], char *out, size_t out_sz);
 
-/**
- * @brief Remplace (ou ajoute) l'unique enregistrement de type `type` d'une map validée :
- *        les autres enregistrements sont recopiés dans l'ordre, le nouveau est placé à la fin.
- *        `out` doit pouvoir contenir `buf_len + 6 + data_len` octets. Retourne la nouvelle
- *        taille (0 si erreur). Les CRC ne sont PAS recalculés (voir refresh_crcs).
- */
-size_t replace_record(const uint8_t *buf, size_t buf_len, RecordType type,
-                      const uint8_t *data, uint16_t data_len, uint8_t *out, size_t out_cap);
+// Note : le firmware ne réécrit jamais le contenu d'une map (pas de fonction de remplacement
+// d'enregistrement ni de recalcul de CRC du payload). Seul l'en-tête reçoit le numéro de
+// séquence du slot flash au moment de l'enregistrement (update_header_seq_and_crc).
 
 /** @brief Écriture little-endian utilitaire. */
 void write_le16(uint8_t *p, uint16_t val);

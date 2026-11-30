@@ -1,5 +1,6 @@
 #include "ui_internal.hpp"
 #include "ui_map_view.hpp"
+#include "dspmap_service.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -23,6 +24,11 @@ constexpr Rect kRectsConfig[7] = {
     {245, 180, 210, 50}, // 5: Generale
     {20, 250, 100, 50},  // 6: RETOUR
 };
+constexpr Rect kRectConfigModules{350, 250, 110, 50};  // 7: MODULES (si la map en expose)
+
+bool has_modules(const UiServices &svc) {
+    return svc.dsp_map != nullptr && svc.dsp_map->ctrl_count() > 0;
+}
 
 constexpr const char *kConfigTitles[6] = {
     "Calib Touch", "Ampli", "Config LCD", "Nom BT", "Info Bluetooth", "Generale",
@@ -178,6 +184,11 @@ void draw_led_indicator(St7796Spi &tft, const UiTheme &theme, const Rect &r,
 // =============================================================================
 void open_config_submenu_by_index(int idx, UiState &s, const UiServices &svc) {
     switch (idx) {
+        case 7:
+            if (has_modules(svc)) {
+                request_page(s, PageId::Modules);
+            }
+            break;
         case 0:
             request_page(s, PageId::Calib);
             break;
@@ -204,10 +215,10 @@ void open_config_submenu_by_index(int idx, UiState &s, const UiServices &svc) {
 }
 
 void page_config_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
-    (void)svc;
+    s.cfg_has_modules = has_modules(svc);
     if (!s.ir_config_active) {
         s.ir_config_active = true;
-        if (s.ir_config_index < 0 || s.ir_config_index > 6) {
+        if (s.ir_config_index < 0 || s.ir_config_index > (s.cfg_has_modules ? 7 : 6)) {
             s.ir_config_index = 0;
         }
     }
@@ -218,7 +229,9 @@ void page_config_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const U
                   theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
     // Map DSP active (son nom est celui donné dans l'appli)
     char map_line[40];
-    std::snprintf(map_line, sizeof(map_line), "Map: %.26s", map_view().map_name);
+    // Avec le bouton « Modules » à droite, le nom est raccourci pour ne pas le chevaucher
+    std::snprintf(map_line, sizeof(map_line), s.cfg_has_modules ? "Map: %.12s" : "Map: %.26s",
+                  map_view().map_name);
     tft.draw_text(map_line, 140, 275, 2, theme.text_secondary, theme.bg_deep, TextDatum::MiddleLeft);
     s.cfg_last_ir_idx = -1;
     s.cfg_last_ir_active = !s.ir_config_active;
@@ -239,6 +252,10 @@ void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
     }
     draw_icon_button(tft, theme, kRectsConfig[6], "RETOUR", theme.accent_error,
                      s.ir_config_active && (s.ir_config_index == 6));
+    if (s.cfg_has_modules) {
+        draw_icon_button(tft, theme, kRectConfigModules, "Modules", theme.accent_success,
+                         s.ir_config_active && (s.ir_config_index == 7));
+    }
     s.cfg_last_ir_idx = s.ir_config_index;
     s.cfg_last_ir_active = s.ir_config_active;
 }
@@ -256,6 +273,10 @@ bool page_config_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, 
     }
     if (kRectsConfig[6].contains(x, y)) {
         request_page(s, PageId::Main);
+        return true;
+    }
+    if (has_modules(svc) && kRectConfigModules.contains(x, y)) {
+        request_page(s, PageId::Modules);
         return true;
     }
     return false;

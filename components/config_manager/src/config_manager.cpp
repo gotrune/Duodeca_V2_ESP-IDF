@@ -211,6 +211,18 @@ esp_err_t ConfigManager::load_all() {
         }
     }
 
+    float avol_tmp[2] = {};
+    blob_sz = sizeof(avol_tmp);
+    if (nvs_get_blob(handle, nvs_keys::kAnalogVol, avol_tmp, &blob_sz) == ESP_OK &&
+        blob_sz == sizeof(avol_tmp)) {
+        for (size_t i = 0; i < 2; ++i) {
+            // NaN conservé : « valeur de la map »
+            loaded.analog_vol_db[i] = std::isfinite(avol_tmp[i])
+                                          ? std::clamp(avol_tmp[i], kAnalogVolMinDb, kAnalogVolMaxDb)
+                                          : avol_tmp[i];
+        }
+    }
+
     dsp::EqBandConfig eq_tmp[dsp::kNumEqBands]{};
     blob_sz = sizeof(eq_tmp);
     if (nvs_get_blob(handle, nvs_keys::kEqBands, eq_tmp, &blob_sz) == ESP_OK &&
@@ -393,6 +405,10 @@ esp_err_t ConfigManager::flush_pending() {
     }
     if (has_flag(mask, SaveMask::Delay)) {
         check_write(nvs_set_blob(handle, nvs_keys::kDelays, snap.delays_ms, sizeof(snap.delays_ms)));
+    }
+    if (has_flag(mask, SaveMask::AnalogVol)) {
+        check_write(nvs_set_blob(handle, nvs_keys::kAnalogVol, snap.analog_vol_db,
+                                 sizeof(snap.analog_vol_db)));
     }
     if (has_flag(mask, SaveMask::AmpRegs)) {
         check_write(nvs_set_blob(handle, nvs_keys::kAmpRegs, snap.amp_regs, sizeof(snap.amp_regs)));

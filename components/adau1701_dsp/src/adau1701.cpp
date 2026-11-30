@@ -176,6 +176,14 @@ void Adau1701Dsp::set_role_table(const RoleEntry *roles, size_t count) {
     }
 }
 
+void Adau1701Dsp::install_roles_from_ddmp(const uint8_t *ddmp_buf, size_t total_len) {
+    const bool locked = lock_dsp();
+    install_roles_from_ddmp_unlocked(ddmp_buf, total_len);
+    if (locked) {
+        unlock_dsp();
+    }
+}
+
 void Adau1701Dsp::use_builtin_roles() {
     const bool locked = lock_dsp();
     use_builtin_roles_unlocked();
@@ -776,33 +784,75 @@ esp_err_t Adau1701Dsp::set_analog_volume_db(uint8_t channel_mask, float gain_db)
     const int32_t word = float_to_5_23(gain_lin);
 
     const bool locked = lock_dsp();
-    esp_err_t err = ESP_OK;
 
-    if ((channel_mask & 0x01U) != 0) {
-        analog_vol_l_db_ = clamped_db;
-        has_analog_vol_l_ = true;
-        uint16_t addr_l = 0;
-        if (!resolve_role_or_log_unlocked(role_id::kVolAnalogL, 1, addr_l)) {
-            err = ESP_ERR_NOT_SUPPORTED;
-        } else {
-            err = safeload_write_unlocked(addr_l, &word, 1);
+    // Chaque voie est traitée indépendamment : une map qui ne porte qu'un des deux rôles
+    // (48 ou 49) doit quand même recevoir le volume de l'autre voie.
+    // Résultat : ESP_OK si au moins une voie demandée a été écrite et aucune n'a échoué
+    // en I2C ; ESP_ERR_NOT_SUPPORTED si aucune voie demandée n'existe dans la map.
+    esp_err_t io_err = ESP_OK;
+    bool any_written = false;
+    struct Chan {
+        uint8_t bit;
+        uint16_t rid;
+        float *store_db;
+        bool *store_has;
+    };
+    const Chan chans[2] = {
+        {0x01U, role_id::kVolAnalogL, &analog_vol_l_db_, &has_analog_vol_l_},
+        {0x02U, role_id::kVolAnalogR, &analog_vol_r_db_, &has_analog_vol_r_},
+    };
+    for (const Chan &c : chans) {
+        if ((channel_mask & c.bit) == 0) {
+            continue;
+        }
+        *c.store_db = clamped_db;
+        *c.store_has = true;
+        uint16_t addr = 0;
+        if (!resolve_role_or_log_unlocked(c.rid, 1, addr)) {
+            continue;
+        }
+        const esp_err_t e = safeload_write_unlocked(addr, &word, 1);
+        if (e == ESP_OK) {
+            any_written = true;
+        } else if (io_err == ESP_OK) {
+            io_err = e;
         }
     }
-    if (err == ESP_OK && (channel_mask & 0x02U) != 0) {
-        analog_vol_r_db_ = clamped_db;
-        has_analog_vol_r_ = true;
-        uint16_t addr_r = 0;
-        if (!resolve_role_or_log_unlocked(role_id::kVolAnalogR, 1, addr_r)) {
-            err = ESP_ERR_NOT_SUPPORTED;
-        } else {
-            err = safeload_write_unlocked(addr_r, &word, 1);
-        }
-    }
+    const esp_err_t err = (io_err != ESP_OK) ? io_err : (any_written ? ESP_OK : ESP_ERR_NOT_SUPPORTED);
 
     if (locked) {
         unlock_dsp();
     }
     return err;
+}
+
+bool Adau1701Dsp::has_analog_volume(uint8_t channel) const {
+    if (channel > 1) {
+        return false;
+    }
+    return role_addr(channel == 0 ? role_id::kVolAnalogL : role_id::kVolAnalogR, nullptr, nullptr);
+}
+
+bool Adau1701Dsp::read_analog_volume_db(uint8_t channel, float *out_db) const {
+    if (channel > 1 || out_db == nullptr) {
+        return false;
+    }
+    const uint16_t rid = (channel == 0) ? role_id::kVolAnalogL : role_id::kVolAnalogR;
+    const bool locked = lock_dsp();
+    uint16_t addr = 0;
+    const bool found = find_role_unlocked(rid, &addr, nullptr) && addr < kParamRamWords;
+    int32_t word = found ? param_shadow_[addr] : 0;
+    if (locked) {
+        unlock_dsp();
+    }
+    if (!found) {
+        return false;
+    }
+    // Mot 5.23 sur 28 bits (les maps le stockent masqué) : extension de signe depuis le bit 27
+    word = static_cast<int32_t>(static_cast<uint32_t>(word) << 4) >> 4;
+    const float lin = static_cast<float>(word) / 8388608.0f;
+    *out_db = (lin > 1e-6f) ? std::clamp(20.0f * std::log10(lin), -80.0f, 24.0f) : -80.0f;
+    return true;
 }
 
 esp_err_t Adau1701Dsp::reapply_analog_volume() {

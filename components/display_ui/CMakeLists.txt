@@ -10,6 +10,7 @@ idf_component_register(
         "src/ui_pages/pages_main_audio.cpp"
         "src/ui_pages/pages_config_diag.cpp"
         "src/ui_pages/pages_calib_keyboards.cpp"
+        "src/ui_pages/pages_modules.cpp"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS

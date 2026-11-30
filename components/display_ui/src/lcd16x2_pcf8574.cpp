@@ -1,5 +1,7 @@
 #include "ui_internal.hpp"
 #include "ui_map_view.hpp"
+#include "ctrl_table.hpp"
+#include "dspmap_service.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -172,7 +174,9 @@ esp_err_t Lcd16x2Pcf8574::set_backlight(bool on) {
 
 namespace {
 constexpr const char *kFsLcd[4] = {"44", "48", "88", "96"};
-constexpr uint8_t kCoordsMenu[40][2] = {
+constexpr uint8_t kLcdPageCount = 10;  // 0..7 historiques, 8 = volumes analogiques, 9 = modules
+constexpr int kLcdMenuCount = kLcdPageCount * 5;
+constexpr uint8_t kCoordsMenu[kLcdMenuCount][2] = {
     {3, 1},  {2, 0},  {10, 0}, {13, 1}, {13, 1},
     {2, 0},  {7, 0},  {15, 0}, {1, 1},  {11, 1},
     {2, 0},  {4, 1},  {2, 0},  {2, 0},  {2, 0},
@@ -181,9 +185,13 @@ constexpr uint8_t kCoordsMenu[40][2] = {
     {1, 1},  {6, 1},  {11, 1}, {15, 1}, {15, 1},
     {3, 0},  {9, 0},  {8, 1},  {15, 1}, {15, 1},
     {15, 0}, {15, 0}, {15, 0}, {15, 1}, {15, 1},
+    {5, 0},  {5, 1},  {15, 1}, {15, 1}, {15, 1},
+    {0, 1},  {0, 1},  {0, 1},  {0, 1},  {0, 1},
 };
 
 /** @brief Page LCD disponible pour la map active (pages EQ / filtres / délais masquées si vides). */
+const UiServices *s_lcd_svc = nullptr;  // pour lcd_page_available (page Modules)
+
 bool lcd_page_available(uint8_t page) {
     switch (page) {
         case 1:
@@ -191,6 +199,8 @@ bool lcd_page_available(uint8_t page) {
         case 3:
         case 4: return mv_band_count(kGroupFilter) > 0;
         case 5: return map_view().delay_count > 0;
+        case 8: return map_view().vol_count > 0;
+        case 9: return s_lcd_svc != nullptr && s_lcd_svc->dsp_map != nullptr && s_lcd_svc->dsp_map->ctrl_count() > 0;
         default: return true;
     }
 }
@@ -291,6 +301,37 @@ void refresh_lcd_menu(Lcd16x2Pcf8574 &lcd, UiState &s, const UiServices &svc) {
             std::snprintf(l1, sizeof(l1), "Gain Ana:%s", kAnalogGainNames[an]);
             break;
         }
+        case 8: {  // Volumes analogiques DSP (rôles 48/49 de la map) : une ligne par voie
+            const UiMapView &mv = map_view();
+            char *lines[2] = {l0, l1};
+            for (int i = 0; i < 2; ++i) {
+                float v = 0.0f;
+                const uint8_t ch = mv_vol_channel(i);
+                if (i < mv.vol_count && ch <= 1 && svc.audio != nullptr &&
+                    svc.audio->analog_volume_db(ch, v)) {
+                    std::snprintf(lines[i], 64, "Vol.%c %+6.1f dB", ch == 0 ? 'G' : 'D',
+                                  static_cast<double>(v));
+                } else {
+                    lines[i][0] = '\0';
+                }
+            }
+            break;
+        }
+        case 9: {  // Modules : réglages des blocs exposés par la map (enregistrement CTRL)
+            dspmap::CtrlItem it{};
+            float v = 0.0f;
+            const int n = (svc.dsp_map != nullptr) ? svc.dsp_map->ctrl_count() : 0;
+            if (n > 0) {
+                s.mod_sel = std::clamp(s.mod_sel, 0, n - 1);
+            }
+            if (n > 0 && svc.dsp_map->ctrl_at(static_cast<uint8_t>(s.mod_sel), it, v)) {
+                char val[20];
+                dspmap::format_ctrl_value(it, v, val, sizeof(val));
+                std::snprintf(l0, sizeof(l0), "%-16.16s", it.label);
+                std::snprintf(l1, sizeof(l1), " %-10.10s%2d/%-2d", val, s.mod_sel + 1, n);
+            }
+            break;
+        }
         case 7:
         default: {  // Info BT
             const bool a2dp = (svc.bt != nullptr) && svc.bt->is_a2dp_connected();
@@ -311,7 +352,7 @@ void refresh_lcd_menu(Lcd16x2Pcf8574 &lcd, UiState &s, const UiServices &svc) {
     }
     lcd.print_line(0, l0);
     lcd.print_line(1, l1);
-    if (s.lcd_index_menu >= 0 && s.lcd_index_menu < 40 && s.lcd_index_menu != 7) {
+    if (s.lcd_index_menu >= 0 && s.lcd_index_menu < kLcdMenuCount && s.lcd_index_menu != 7) {
         lcd.set_cursor(kCoordsMenu[s.lcd_index_menu][0], kCoordsMenu[s.lcd_index_menu][1]);
         lcd.print(s.lcd_blink_on ? ":" : " ");
     }
@@ -319,6 +360,7 @@ void refresh_lcd_menu(Lcd16x2Pcf8574 &lcd, UiState &s, const UiServices &svc) {
 }  // namespace
 
 void lcd2x16_render_tick(Lcd16x2Pcf8574 &lcd, UiState &s, const UiServices &svc, int64_t now_ms) {
+    s_lcd_svc = &svc;  // services persistants (DisplayUi::services_)
     if (!lcd.is_initialized()) {
         return;
     }
@@ -363,6 +405,7 @@ void lcd2x16_render_tick(Lcd16x2Pcf8574 &lcd, UiState &s, const UiServices &svc,
 
 void lcd2x16_handle_encoder(Lcd16x2Pcf8574 &lcd, int32_t raw_delta, UiState &s,
                             const UiServices &svc, int64_t now_ms) {
+    s_lcd_svc = &svc;  // services persistants (DisplayUi::services_)
     s.lcd_bl_activity_ms = now_ms;
     s.lcd_menu_activity_ms = now_ms;
     if (!s.lcd_bl_is_on || !lcd.is_backlight_on()) {
@@ -456,6 +499,15 @@ void lcd2x16_handle_encoder(Lcd16x2Pcf8574 &lcd, int32_t raw_delta, UiState &s,
         case 30:
             s.lcd_amp_select = !s.lcd_amp_select;
             break;
+        case 45:  // Modules : rotation = réglage du contrôle affiché
+            modules_adjust(s, svc, s.mod_sel, static_cast<int>(raw_delta));
+            break;
+        case 40:
+        case 41: {
+            // Pas de 0,5 dB ; les deux voies restent liées si s.avol_linked (par défaut)
+            avol_adjust(s, svc, s.lcd_index_menu - 40, 0.5f * static_cast<float>(raw_delta));
+            break;
+        }
         case 31:
         case 32:
             if (svc.amps != nullptr) {
@@ -482,7 +534,7 @@ void lcd2x16_handle_encoder(Lcd16x2Pcf8574 &lcd, int32_t raw_delta, UiState &s,
 
 void lcd2x16_handle_button(Lcd16x2Pcf8574 &lcd, bool long_press, UiState &s,
                            const UiServices &svc, int64_t now_ms) {
-    (void)svc;
+    s_lcd_svc = &svc;  // services persistants (DisplayUi::services_)
     s.lcd_bl_activity_ms = now_ms;
     s.lcd_menu_activity_ms = now_ms;
     if (!s.lcd_bl_is_on || !lcd.is_backlight_on()) {
@@ -492,7 +544,7 @@ void lcd2x16_handle_button(Lcd16x2Pcf8574 &lcd, bool long_press, UiState &s,
     if (long_press) {
         // Page suivante parmi celles qui ont un sens pour la map active
         do {
-            s.lcd_page = static_cast<uint8_t>((s.lcd_page + 1U) % 8U);
+            s.lcd_page = static_cast<uint8_t>((s.lcd_page + 1U) % kLcdPageCount);
         } while (!lcd_page_available(s.lcd_page));
         s.lcd_index_menu = s.lcd_page * 5;
         if (s.lcd_page >= 1 && s.lcd_page <= 4) s.lcd_eq_pos = mv_first_band(lcd_page_group(s.lcd_page));
@@ -506,6 +558,11 @@ void lcd2x16_handle_button(Lcd16x2Pcf8574 &lcd, bool long_press, UiState &s,
         if (s.lcd_page == 5 && s.lcd_index_menu >= 25 + map_view().delay_count) s.lcd_index_menu = 25;
         if (s.lcd_page == 6 && s.lcd_index_menu >= 33) s.lcd_index_menu = 30;
         if (s.lcd_page == 7 && s.lcd_index_menu >= 37) s.lcd_index_menu = 35;
+        if (s.lcd_page == 8 && s.lcd_index_menu >= 40 + map_view().vol_count) s.lcd_index_menu = 40;
+        if (s.lcd_page == 9) {  // appui court : contrôle suivant
+            s.lcd_index_menu = 45;
+            modules_select(s, svc, +1);
+        }
     }
     s.lcd_need_redraw = true;
 }

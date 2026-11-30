@@ -227,6 +227,11 @@ ValidateError validate_ddmp(const uint8_t *buf, size_t buf_len,
                     return ValidateError::BadRecord;
                 }
                 break;
+            case RecordType::Ctrl:
+                if (word_size != 0 || len == 0 || len > kMaxCtrlRecordLen) {
+                    return ValidateError::BadRecord;
+                }
+                break;
             default:
                 return ValidateError::BadRecord;
         }
@@ -313,67 +318,56 @@ void update_header_seq_and_crc(uint8_t *buf, size_t buf_len, uint32_t new_seq) {
     write_le32(buf + 56, hdr_crc);
 }
 
-void refresh_crcs(uint8_t *buf, size_t buf_len) {
-    if (buf == nullptr || buf_len <= kHeaderSize) {
-        return;
+namespace {
+/** @brief Enregistrement suivant qui décrit le programme (WRITE hors params, DELAY). */
+bool next_program_record(const uint8_t *buf, size_t len, size_t &pos, const uint8_t *&rec, size_t &rec_len) {
+    while (pos + 6 <= len) {
+        const uint8_t type = buf[pos];
+        const uint8_t ws = buf[pos + 1];
+        const uint16_t addr = read_le16(buf + pos + 2);
+        const uint16_t dlen = read_le16(buf + pos + 4);
+        const size_t total = 6U + dlen;
+        if (pos + total > len) {
+            return false;
+        }
+        const size_t here = pos;
+        pos += total;
+        const bool is_params = (type == static_cast<uint8_t>(RecordType::Write) && addr == 0x0000 && ws == 4);
+        if ((type == static_cast<uint8_t>(RecordType::Write) && !is_params) ||
+            type == static_cast<uint8_t>(RecordType::Delay)) {
+            rec = buf + here;
+            rec_len = total;
+            return true;
+        }
     }
-    const uint32_t payload_len = static_cast<uint32_t>(buf_len - kHeaderSize);
-    write_le16(buf + 4, kVersion);
-    write_le32(buf + 8, payload_len);
-    write_le32(buf + 12, crc32(buf + kHeaderSize, payload_len));
-    DdmpLayout lay{};
-    locate_records(buf, buf_len, lay);
-    if (lay.design_rec_offset != 0) {
-        buf[21] = static_cast<uint8_t>(buf[21] | kFlagHasDesign);
-    } else {
-        buf[21] = static_cast<uint8_t>(buf[21] & ~kFlagHasDesign);
-    }
-    if (lay.hmi_rec_offset != 0) {
-        buf[21] = static_cast<uint8_t>(buf[21] | kFlagHasHmi);
-    } else {
-        buf[21] = static_cast<uint8_t>(buf[21] & ~kFlagHasHmi);
-    }
-    write_le32(buf + 56, crc32(buf, 56));
+    return false;
 }
+}  // namespace
 
-size_t replace_record(const uint8_t *buf, size_t buf_len, RecordType type,
-                      const uint8_t *data, uint16_t data_len, uint8_t *out, size_t out_cap) {
-    if (buf == nullptr || out == nullptr || buf_len < kHeaderSize || out == buf) {
-        return 0;
+bool same_dsp_program(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len) {
+    if (a == nullptr || b == nullptr || a_len <= kHeaderSize || b_len <= kHeaderSize ||
+        a[20] != b[20]) {  // sample_rate_mode
+        return false;
     }
-    if (out_cap < kHeaderSize) {
-        return 0;
-    }
-    std::memcpy(out, buf, kHeaderSize);
-    size_t w = kHeaderSize;
-    size_t pos = kHeaderSize;
-    while (pos + 6 <= buf_len) {
-        const uint16_t len = read_le16(buf + pos + 4);
-        const size_t rec_len = 6U + len;
-        if (pos + rec_len > buf_len) {
-            return 0;
+    size_t pa = kHeaderSize;
+    size_t pb = kHeaderSize;
+    for (;;) {
+        const uint8_t *ra = nullptr;
+        const uint8_t *rb = nullptr;
+        size_t la = 0;
+        size_t lb = 0;
+        const bool ha = next_program_record(a, a_len, pa, ra, la);
+        const bool hb = next_program_record(b, b_len, pb, rb, lb);
+        if (ha != hb) {
+            return false;
         }
-        if (buf[pos] != static_cast<uint8_t>(type)) {
-            if (w + rec_len > out_cap) {
-                return 0;
-            }
-            std::memcpy(out + w, buf + pos, rec_len);
-            w += rec_len;
+        if (!ha) {
+            return true;
         }
-        pos += rec_len;
-    }
-    if (data != nullptr && data_len > 0) {
-        if (w + 6U + data_len > out_cap) {
-            return 0;
+        if (la != lb || std::memcmp(ra, rb, la) != 0) {
+            return false;
         }
-        out[w + 0] = static_cast<uint8_t>(type);
-        out[w + 1] = 0;
-        write_le16(out + w + 2, 0);
-        write_le16(out + w + 4, data_len);
-        std::memcpy(out + w + 6, data, data_len);
-        w += 6U + data_len;
     }
-    return w;
 }
 
 void sanitize_name(const char (&raw_name)[32], char *out, size_t out_sz) {

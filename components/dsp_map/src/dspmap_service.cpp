@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs.h"
 
 namespace dsproamp::dspmap {
 
@@ -121,6 +123,40 @@ int64_t now_ms() {
     return esp_timer_get_time() / 1000;
 }
 
+constexpr const char *kCtrlNvsNamespace = "dspctrl";
+constexpr const char *kCtrlNvsLru = "lru";
+
+/** @brief Valeur mémorisée d'un contrôle (blob NVS "c<profile_id>"). */
+struct CtrlSaved {
+    uint16_t id;
+    uint16_t addr;
+    float def;
+    float val;
+};
+
+struct CtrlBlob {
+    uint16_t version = 1;
+    uint16_t count = 0;
+    CtrlSaved e[kCtrlMaxItems]{};
+};
+
+void ctrl_key(uint32_t profile_id, char (&key)[12]) {
+    std::snprintf(key, sizeof(key), "c%08lx", static_cast<unsigned long>(profile_id));
+}
+
+bool parse_float(const char *s, float &out) {
+    if (s == nullptr || *s == '\0') {
+        return false;
+    }
+    char *end = nullptr;
+    const float v = std::strtof(s, &end);
+    if (end == s || *end != '\0' || !std::isfinite(v)) {
+        return false;
+    }
+    out = v;
+    return true;
+}
+
 struct DdmpLoaderCtx {
     dsp::Adau1701Dsp *dsp = nullptr;
     const uint8_t *buf = nullptr;
@@ -130,7 +166,6 @@ struct DdmpLoaderCtx {
 
 DspMapService::~DspMapService() {
     free_staging();
-    free_design_staging();
     free_ram_map();
 }
 
@@ -149,16 +184,6 @@ void DspMapService::free_staging() {
     staging_validated_ = false;
     staging_hdr_ = ddmp::DdmpHeader{};
     staging_records_ = 0;
-}
-
-void DspMapService::free_design_staging() {
-    if (design_buf_ != nullptr) {
-        std::free(design_buf_);
-        design_buf_ = nullptr;
-    }
-    design_expected_len_ = 0;
-    design_expected_crc_ = 0;
-    design_received_ = 0;
 }
 
 void DspMapService::free_ram_map() {
@@ -308,7 +333,28 @@ void DspMapService::clamp_source_to_pending() {
     }
 }
 
+void DspMapService::update_mux_map(const HmiProfile &p) {
+    static constexpr uint8_t kDefault[4] = {0, 1, 2, 2};
+    for (uint8_t phys = 0; phys < 4; ++phys) {
+        uint8_t mux = kDefault[phys];
+        for (uint8_t i = 0; i < p.source_count; ++i) {
+            if (p.sources[i].phys_input == phys) {
+                mux = p.sources[i].mux_index;
+                break;
+            }
+        }
+        mux_map_[phys].store(mux);
+    }
+}
+
+uint8_t DspMapService::mux_resolver_cb(uint8_t phys, void *ctx) {
+    const auto *self = static_cast<const DspMapService *>(ctx);
+    return (phys < 4) ? self->mux_map_[phys].load() : 2;
+}
+
 void DspMapService::activate_pending_profile() {
+    update_mux_map(pending_hmi_);  // avant la sélection de source du rechargement
+    activate_ctrl(pending_hmi_.profile_id, false);
     if (config_ == nullptr) {
         return;
     }
@@ -351,6 +397,14 @@ esp_err_t DspMapService::init(dsp::Adau1701Dsp *dsp, amp::Tas5760mAmp *amps,
     if (hmi_mutex_ == nullptr) {
         hmi_mutex_ = xSemaphoreCreateMutex();
     }
+    if (ctrl_mutex_ == nullptr) {
+        ctrl_mutex_ = xSemaphoreCreateMutex();
+    }
+    if (audio_ != nullptr) {
+        // Les contrôles sont réécrits avec EQ / délais (chargement de map, changement de fs)
+        audio_->set_post_apply_callback(&DspMapService::apply_all_controls_cb, this);
+        audio_->set_mux_resolver(&DspMapService::mux_resolver_cb, this);
+    }
     set_active_builtin();
     return store_.init();
 }
@@ -381,6 +435,7 @@ esp_err_t DspMapService::load_at_boot() {
                 if (load_err == ESP_OK) {
                     // Réglages mémorisés pour cette map (appliqués ensuite par AudioManager)
                     build_hmi_profile(flash_buf, flash_len, pending_hmi_);
+                    stage_ctrl(flash_buf, flash_len);
                     activate_pending_profile();
                     set_active_ddmp(MapOrigin::Flash, hdr, flash_len, hdr.seq, flash_buf);
                     flash_slot_offset_ = active_slot.offset;
@@ -423,6 +478,7 @@ esp_err_t DspMapService::load_at_boot() {
     }
     set_active_builtin();
     pending_hmi_ = hmi_;
+    stage_ctrl(dsp::builtin_map_data(), dsp::builtin_map_size());
     activate_pending_profile();
     return err;
 }
@@ -470,12 +526,12 @@ esp_err_t DspMapService::read_active_bytes(size_t offset, uint8_t *out, size_t l
     }
 }
 
-uint8_t *DspMapService::copy_active_map(size_t &out_len, size_t extra) const {
+uint8_t *DspMapService::copy_active_map(size_t &out_len) const {
     out_len = 0;
     if (active_len_ == 0) {
         return nullptr;
     }
-    uint8_t *buf = static_cast<uint8_t *>(std::malloc(active_len_ + extra));
+    uint8_t *buf = static_cast<uint8_t *>(std::malloc(active_len_));
     if (buf == nullptr) {
         return nullptr;
     }
@@ -485,46 +541,6 @@ uint8_t *DspMapService::copy_active_map(size_t &out_len, size_t extra) const {
     }
     out_len = active_len_;
     return buf;
-}
-
-void DspMapService::patch_params_from_shadow(uint8_t *buf, size_t len) const {
-    if (dsp_ == nullptr) {
-        return;
-    }
-    ddmp::DdmpLayout lay{};
-    ddmp::locate_records(buf, len, lay);
-    if (lay.params_data_offset == 0) {
-        return;
-    }
-    const size_t n_words = std::min<size_t>(lay.params_data_len / 4U, dsp::kParamRamWords);
-    // Les adresses à rôle appartiennent au firmware (réécrites depuis la NVS à chaque
-    // chargement) : elles gardent la valeur de la map, seules les autres sont recopiées.
-    dsp::RoleEntry roles[dsp::kMaxRoles];
-    const size_t n_roles = dsp_->copy_roles(roles, dsp::kMaxRoles);
-    auto is_role_addr = [&](size_t a) {
-        for (size_t r = 0; r < n_roles; ++r) {
-            if (a >= roles[r].addr && a < static_cast<size_t>(roles[r].addr) + roles[r].word_count) {
-                return true;
-            }
-        }
-        return false;
-    };
-    int32_t words[8];
-    for (size_t base = 0; base < n_words; base += 8) {
-        const size_t n = std::min<size_t>(8, n_words - base);
-        dsp_->read_param_shadow(static_cast<uint16_t>(base), words, n);
-        for (size_t i = 0; i < n; ++i) {
-            if (is_role_addr(base + i)) {
-                continue;
-            }
-            uint8_t *p = buf + lay.params_data_offset + 4 * (base + i);
-            const uint32_t w = static_cast<uint32_t>(words[i]);
-            p[0] = static_cast<uint8_t>(w >> 24);
-            p[1] = static_cast<uint8_t>(w >> 16);
-            p[2] = static_cast<uint8_t>(w >> 8);
-            p[3] = static_cast<uint8_t>(w);
-        }
-    }
 }
 
 uint32_t DspMapService::shadow_crc32() const {
@@ -548,81 +564,17 @@ uint32_t DspMapService::shadow_crc32() const {
     return crc;
 }
 
-esp_err_t DspMapService::persist_map(uint8_t *buf, size_t len, bool buf_owned_by_caller, uint32_t &out_seq) {
-    ddmp::refresh_crcs(buf, len);
-    ddmp::DdmpHeader hdr{};
-    if (ddmp::validate_ddmp(buf, len, &hdr) != ddmp::ValidateError::Ok) {
-        if (!buf_owned_by_caller) {
-            std::free(buf);
+void DspMapService::poll(int64_t now) {
+    bool due = false;
+    if (ctrl_mutex_ == nullptr || xSemaphoreTake(ctrl_mutex_, 0) == pdTRUE) {
+        due = ctrl_dirty_ && (now - ctrl_dirty_since_ms_) >= kCtrlSaveDelayMs;
+        if (ctrl_mutex_ != nullptr) {
+            xSemaphoreGive(ctrl_mutex_);
         }
-        return ESP_ERR_INVALID_ARG;
     }
-
-    if (active_origin_ == MapOrigin::Ram) {
-        // Map d'essai en RAM : mise à jour en mémoire seulement (pas d'écriture flash)
-        if (buf != ram_map_) {
-            free_ram_map();
-            ram_map_ = buf;
-        }
-        set_active_ddmp(MapOrigin::Ram, hdr, len, 0, ram_map_);
-        out_seq = 0;
-        return ESP_OK;
+    if (due) {
+        save_ctrl_values_now();
     }
-
-    if (!store_.is_ready()) {
-        if (!buf_owned_by_caller) {
-            std::free(buf);
-        }
-        return ESP_ERR_INVALID_STATE;
-    }
-    uint32_t seq = 0;
-    size_t slot = 0;
-    esp_err_t err = store_.save_map(buf, len, seq, &slot);
-    if (err == ESP_OK) {
-        err = store_.set_use_flash(true);
-    }
-    if (err == ESP_OK) {
-        ddmp::DdmpHeader saved{};
-        ddmp::parse_and_validate_header(buf, len, saved);
-        set_active_ddmp(MapOrigin::Flash, saved, len, seq, buf);
-        flash_slot_offset_ = slot;
-        flash_valid_ = true;
-        out_seq = seq;
-    }
-    if (!buf_owned_by_caller) {
-        std::free(buf);
-    }
-    return err;
-}
-
-esp_err_t DspMapService::commit_params(uint32_t &out_seq) {
-    params_dirty_ = false;
-    if (active_origin_ == MapOrigin::Ram && ram_map_ != nullptr) {
-        patch_params_from_shadow(ram_map_, active_len_);
-        return persist_map(ram_map_, active_len_, true, out_seq);
-    }
-    size_t len = 0;
-    uint8_t *buf = copy_active_map(len);
-    if (buf == nullptr) {
-        return (active_len_ == 0) ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_NO_MEM;
-    }
-    patch_params_from_shadow(buf, len);
-    const esp_err_t err = persist_map(buf, len, false, out_seq);
-    ESP_LOGI(kTag, "COMMIT parametres -> %s (seq=%lu, heap libre=%u o) : %s",
-             origin_str(active_origin_), static_cast<unsigned long>(out_seq),
-             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)), esp_err_to_name(err));
-    return err;
-}
-
-bool DspMapService::poll(int64_t now) {
-    if (!params_dirty_ || transfer_active_) {
-        return false;
-    }
-    if (now - params_dirty_since_ms_ < kAutoCommitDelayMs) {
-        return false;
-    }
-    uint32_t seq = 0;
-    return commit_params(seq) == ESP_OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -659,7 +611,9 @@ esp_err_t DspMapService::handle_command(const char *line, char *reply_buf, size_
         return handle_dspparam(clean + 9, reply_buf, reply_buf_sz);
     }
     if (starts_with_ci(clean, "DSPDESIGN:")) {
-        return handle_dspdesign(clean + 10, reply_buf, reply_buf_sz);
+        // Le firmware ne modifie jamais une map : l'appli renvoie la map complète (DSPMAP:UPDATE)
+        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,UNSUPPORTED,USE_DSPMAP_UPDATE\n");
+        return ESP_ERR_NOT_SUPPORTED;
     }
 
     std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UNKNOWN\n");
@@ -688,6 +642,9 @@ esp_err_t DspMapService::handle_dspmap(const char *arg, char *reply_buf, size_t 
     }
     if (equals_ci(arg, "SAVE")) {
         return handle_save(reply_buf, reply_buf_sz);
+    }
+    if (equals_ci(arg, "UPDATE")) {
+        return handle_update(reply_buf, reply_buf_sz);
     }
     if (equals_ci(arg, "ABORT")) {
         return handle_abort(reply_buf, reply_buf_sz);
@@ -838,6 +795,15 @@ esp_err_t DspMapService::handle_end(char *reply_buf, size_t reply_buf_sz) {
         return ESP_ERR_INVALID_ARG;
     }
 
+    {
+        static CtrlTable check;  // hors pile (tâche du répartiteur)
+        if (!build_ctrl_table(staging_buf_, expected_len_, check)) {
+            ESP_LOGW(kTag, "DSPMAP:END enregistrement CTRL invalide");
+            std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,END,BAD_CTRL\n");
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+
     transfer_active_ = false;
     staging_validated_ = true;
     staging_hdr_ = hdr;
@@ -864,6 +830,7 @@ esp_err_t DspMapService::handle_load(char *reply_buf, size_t reply_buf_sz) {
     const ddmp::DdmpMeta meta = ddmp::read_meta(staging_buf_, expected_len_);
     DdmpLoaderCtx ctx{dsp_, staging_buf_, expected_len_};
     build_hmi_profile(staging_buf_, expected_len_, pending_hmi_);
+    stage_ctrl(staging_buf_, expected_len_);
     esp_err_t err = ESP_OK;
     if (audio_ != nullptr) {
         err = audio_->execute_dsp_reload(loader_ddmp_cb, &ctx, false,
@@ -896,7 +863,6 @@ esp_err_t DspMapService::handle_load(char *reply_buf, size_t reply_buf_sz) {
     staging_buf_ = nullptr;
     free_staging();
     set_active_ddmp(MapOrigin::Ram, hdr, len, 0, ram_map_);
-    params_dirty_ = false;
     apply_source_after_reload();
     std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,LOAD\n");
     return ESP_OK;
@@ -925,12 +891,8 @@ esp_err_t DspMapService::handle_save(char *reply_buf, size_t reply_buf_sz) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    // La map active en RAM emporte ses réglages courants (Parameter RAM) en flash
-    if (from_ram_map) {
-        patch_params_from_shadow(src, len);
-        ddmp::refresh_crcs(src, len);
-    }
-
+    // La map est enregistrée telle que l'appli l'a construite (aucun réglage injecté) :
+    // les réglages faits depuis l'ampli restent en NVS et sont réappliqués au chargement.
     uint32_t seq = 0;
     size_t slot = 0;
     esp_err_t err = store_.save_map(src, len, seq, &slot);
@@ -953,7 +915,6 @@ esp_err_t DspMapService::handle_save(char *reply_buf, size_t reply_buf_sz) {
         flash_slot_offset_ = slot;
         free_ram_map();
     }
-    params_dirty_ = false;
 
     std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,SAVE,%lu\n", static_cast<unsigned long>(seq));
     return ESP_OK;
@@ -961,7 +922,6 @@ esp_err_t DspMapService::handle_save(char *reply_buf, size_t reply_buf_sz) {
 
 esp_err_t DspMapService::handle_abort(char *reply_buf, size_t reply_buf_sz) {
     free_staging();
-    free_design_staging();
     ESP_LOGI(kTag, "DSPMAP:ABORT");
     std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,ABORT\n");
     return ESP_OK;
@@ -989,6 +949,7 @@ esp_err_t DspMapService::handle_default(char *reply_buf, size_t reply_buf_sz) {
     } else {
         build_legacy_profile(pending_hmi_);
     }
+    stage_ctrl(dsp::builtin_map_data(), dsp::builtin_map_size());
     esp_err_t err = ESP_OK;
     if (audio_ != nullptr) {
         err = audio_->execute_dsp_reload(loader_builtin_cb, dsp_, true, 0, meta.max_rate_family,
@@ -1009,7 +970,6 @@ esp_err_t DspMapService::handle_default(char *reply_buf, size_t reply_buf_sz) {
     }
 
     set_active_builtin();
-    params_dirty_ = false;
     apply_source_after_reload();
     ESP_LOGI(kTag, "DSPMAP:DEFAULT applique (use_flash=0)");
     std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,DEFAULT\n");
@@ -1019,8 +979,10 @@ esp_err_t DspMapService::handle_default(char *reply_buf, size_t reply_buf_sz) {
 esp_err_t DspMapService::handle_info(char *reply_buf, size_t reply_buf_sz) {
     // Champs 1..7 : format historique (compatibilité). Champs 8..12 : ajouts DDMP v2.
     // Champs 13..14 : version IHM gérée (REC_HMI accepté) et profil de réglages actif.
+    // Champs 15..17 : 1 = DSPMAP:UPDATE géré (le firmware ne modifie jamais une map),
+    //                 version CTRL gérée (REC_CTRL accepté), nombre de contrôles de la map active.
     std::snprintf(reply_buf, reply_buf_sz,
-                  "DSPMAP:INFO,%s,%s,%08lX,%u,%lu,%u,%u,%u,%u,%u,%08lX,%08lX,%u,%08lX\n",
+                  "DSPMAP:INFO,%s,%s,%08lX,%u,%lu,%u,%u,%u,%u,%u,%08lX,%08lX,%u,%08lX,1,%u,%u\n",
                   origin_str(active_origin_),
                   active_name_,
                   static_cast<unsigned long>(active_payload_crc32_),
@@ -1034,7 +996,9 @@ esp_err_t DspMapService::handle_info(char *reply_buf, size_t reply_buf_sz) {
                   static_cast<unsigned long>(shadow_crc32()),
                   static_cast<unsigned long>(active_meta_.design_crc32),
                   static_cast<unsigned>(kHmiVersion),
-                  static_cast<unsigned long>(hmi_.profile_id));
+                  static_cast<unsigned long>(hmi_.profile_id),
+                  static_cast<unsigned>(kCtrlVersion),
+                  static_cast<unsigned>(ctrl_count()));
     return ESP_OK;
 }
 
@@ -1088,16 +1052,10 @@ esp_err_t DspMapService::handle_dspparam(const char *arg, char *reply_buf, size_
         return ESP_OK;
     }
     if (equals_ci(arg, "COMMIT")) {
-        uint32_t seq = 0;
-        const esp_err_t err = commit_params(seq);
-        if (err != ESP_OK) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPPARAM:ERR,COMMIT,%s\n",
-                          err == ESP_ERR_NOT_SUPPORTED ? "LEGACY_MAP" : esp_err_to_name(err));
-            return err;
-        }
-        std::snprintf(reply_buf, reply_buf_sz, "DSPPARAM:COMMITTED,%s,%lu\n",
-                      origin_str(active_origin_), static_cast<unsigned long>(seq));
-        return ESP_OK;
+        // Supprimé : le firmware ne réécrit pas la map. L'appli reconstruit la map avec les
+        // réglages courants et l'envoie (DSPMAP:BEGIN/DATA/END + UPDATE).
+        std::snprintf(reply_buf, reply_buf_sz, "DSPPARAM:ERR,COMMIT,UNSUPPORTED\n");
+        return ESP_ERR_NOT_SUPPORTED;
     }
     if (starts_with_ci(arg, "READ,")) {
         const char *addr_str = nullptr;
@@ -1173,190 +1131,477 @@ esp_err_t DspMapService::handle_dspparam(const char *arg, char *reply_buf, size_
         return ESP_ERR_INVALID_ARG;
     }
 
+    // Les adresses des rôles et des contrôles appartiennent au firmware (valeurs NVS)
+    for (size_t i = 0; i < count; ++i) {
+        const uint16_t a = static_cast<uint16_t>(start_addr + i);
+        if (fw_owns_addr(a)) {
+            std::snprintf(reply_buf, reply_buf_sz, "DSPPARAM:ERR,FW_OWNED,%04X\n", static_cast<unsigned>(a));
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+
     esp_err_t err = dsp_->safeload_write(start_addr, words, count);
     if (err != ESP_OK) {
         std::snprintf(reply_buf, reply_buf_sz, "DSPPARAM:ERR,%s\n", esp_err_to_name(err));
         return err;
     }
 
-    params_dirty_ = true;
-    params_dirty_since_ms_ = now_ms();
     std::snprintf(reply_buf, reply_buf_sz, "DSPPARAM:OK,%04X,%u\n",
                   static_cast<unsigned>(start_addr), static_cast<unsigned>(count));
     return ESP_OK;
 }
 
 // ---------------------------------------------------------------------------
-// Schéma embarqué (DSPDESIGN:BEGIN,<len>,<crc> / DATA,<off>,<hex> / END)
+// DSPMAP:UPDATE — même programme DSP, nouvelle map construite par l'appli
 // ---------------------------------------------------------------------------
 
-esp_err_t DspMapService::handle_dspdesign(const char *arg, char *reply_buf, size_t reply_buf_sz) {
-    if (starts_with_ci(arg, "BEGIN,")) {
-        const char *len_str = nullptr;
-        size_t len_len = 0;
-        const char *crc_str = nullptr;
-        uint32_t len = 0;
-        uint32_t crc = 0;
-        uint32_t rec_type = static_cast<uint32_t>(ddmp::RecordType::Design);
-        bool ok = split2(arg + 6, len_str, len_len, crc_str) && parse_u32_dec(len_str, len_len, len);
-        if (ok) {
-            // `<crc>` ou `<crc>,<type>` (5 = DESIGN, 6 = HMI)
-            const char *comma = std::strchr(crc_str, ',');
-            const size_t crc_len = (comma != nullptr) ? static_cast<size_t>(comma - crc_str) : std::strlen(crc_str);
-            ok = parse_hex_u32(crc_str, crc_len, 8, 8, crc);
-            if (ok && comma != nullptr) {
-                ok = parse_u32_dec(comma + 1, std::strlen(comma + 1), rec_type);
-            }
-        }
-        const bool is_hmi = (rec_type == static_cast<uint32_t>(ddmp::RecordType::Hmi));
-        const size_t max_len = is_hmi ? ddmp::kMaxHmiRecordLen : kMaxDesignBytes;
-        if (!ok || len == 0 || len > max_len ||
-            (!is_hmi && rec_type != static_cast<uint32_t>(ddmp::RecordType::Design))) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,BEGIN,BAD_ARGS\n");
-            return ESP_ERR_INVALID_ARG;
-        }
-        if (active_len_ == 0) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,BEGIN,LEGACY_MAP\n");
-            return ESP_ERR_NOT_SUPPORTED;
-        }
-        free_design_staging();
-        design_buf_ = static_cast<uint8_t *>(std::malloc(len));
-        if (design_buf_ == nullptr) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,BEGIN,NO_MEM\n");
-            return ESP_ERR_NO_MEM;
-        }
-        design_expected_len_ = len;
-        design_expected_crc_ = crc;
-        design_rec_type_ = static_cast<uint8_t>(rec_type);
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:OK,BEGIN,%u\n", static_cast<unsigned>(kChunkMaxBytes));
-        return ESP_OK;
-    }
-    if (starts_with_ci(arg, "DATA,")) {
-        const char *off_str = nullptr;
-        size_t off_len = 0;
-        const char *hex = nullptr;
-        uint32_t offset = 0;
-        if (design_buf_ == nullptr) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,DATA,NO_TRANSFER\n");
-            return ESP_ERR_INVALID_STATE;
-        }
-        if (!split2(arg + 5, off_str, off_len, hex) || !parse_u32_dec(off_str, off_len, offset)) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,DATA,BAD_ARGS\n");
-            return ESP_ERR_INVALID_ARG;
-        }
-        const size_t hex_len = std::strlen(hex);
-        const size_t n = hex_len / 2;
-        if (hex_len == 0 || (hex_len % 2) != 0 || n > kChunkMaxBytes) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,DATA,BAD_HEX_LEN\n");
-            return ESP_ERR_INVALID_ARG;
-        }
-        if (offset + n == design_received_ && offset < design_received_) {
-            // Renvoi idempotent du dernier bloc
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:OK,DATA,%u\n", static_cast<unsigned>(design_received_));
-            return ESP_OK;
-        }
-        if (offset != design_received_) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,DATA,OFFSET,%u\n",
-                          static_cast<unsigned>(design_received_));
-            return ESP_ERR_INVALID_ARG;
-        }
-        if (design_received_ + n > design_expected_len_) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,DATA,OVERFLOW\n");
-            return ESP_ERR_INVALID_SIZE;
-        }
-        if (!decode_hex(hex, hex_len, design_buf_ + design_received_)) {
-            std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,DATA,BAD_HEX\n");
-            return ESP_ERR_INVALID_ARG;
-        }
-        design_received_ += n;
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:OK,DATA,%u\n", static_cast<unsigned>(design_received_));
-        return ESP_OK;
-    }
-    if (equals_ci(arg, "END")) {
-        return apply_design(reply_buf, reply_buf_sz);
-    }
-    if (equals_ci(arg, "ABORT")) {
-        free_design_staging();
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:OK,ABORT\n");
-        return ESP_OK;
-    }
-    std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,CMD_INCONNUE\n");
-    return ESP_ERR_INVALID_ARG;
-}
-
-esp_err_t DspMapService::apply_design(char *reply_buf, size_t reply_buf_sz) {
-    if (design_buf_ == nullptr || design_received_ != design_expected_len_) {
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,END,INCOMPLETE\n");
+esp_err_t DspMapService::handle_update(char *reply_buf, size_t reply_buf_sz) {
+    if (staging_buf_ == nullptr || !staging_validated_) {
+        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,NO_MAP\n");
         return ESP_ERR_INVALID_STATE;
     }
-    const uint32_t crc = ddmp::crc32(design_buf_, design_expected_len_);
-    if (crc != design_expected_crc_) {
-        free_design_staging();
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,END,CRC_MISMATCH\n");
-        return ESP_ERR_INVALID_CRC;
-    }
-    const bool is_hmi = (design_rec_type_ == static_cast<uint8_t>(ddmp::RecordType::Hmi));
-    if (is_hmi && !parse_hmi_record(design_buf_, design_expected_len_, pending_hmi_)) {
-        free_design_staging();
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,END,BAD_HMI\n");
-        return ESP_ERR_INVALID_ARG;
-    }
-
     size_t old_len = 0;
-    uint8_t *old_map = copy_active_map(old_len, 0);
+    uint8_t *old_map = copy_active_map(old_len);
     if (old_map == nullptr) {
-        free_design_staging();
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,END,NO_MEM\n");
-        return ESP_ERR_NO_MEM;
+        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,%s\n",
+                      (active_len_ == 0) ? "LEGACY_MAP" : "NO_MEM");
+        return (active_len_ == 0) ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_NO_MEM;
     }
-    const size_t cap = old_len + 6 + design_expected_len_;
-    uint8_t *new_map = static_cast<uint8_t *>(std::malloc(cap));
-    if (new_map == nullptr) {
-        std::free(old_map);
-        free_design_staging();
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,END,NO_MEM\n");
-        return ESP_ERR_NO_MEM;
-    }
-    // Les autres enregistrements sont conservés tels quels, le nouveau est placé à la fin
-    const size_t new_len = ddmp::replace_record(old_map, old_len,
-                                                static_cast<ddmp::RecordType>(design_rec_type_),
-                                                design_buf_, static_cast<uint16_t>(design_expected_len_),
-                                                new_map, cap);
+    const bool same = ddmp::same_dsp_program(old_map, old_len, staging_buf_, expected_len_);
     std::free(old_map);
-    free_design_staging();
-    if (new_len == 0 || new_len > ddmp::kMaxMapSize) {
-        std::free(new_map);
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,END,%s\n", new_len == 0 ? "LAYOUT" : "TOO_LARGE");
-        return ESP_ERR_INVALID_SIZE;
+    if (!same) {
+        // Programme différent : il faut un vrai chargement (DSPMAP:LOAD), avec coupure audio
+        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,PROGRAM_DIFFERS\n");
+        return ESP_ERR_INVALID_STATE;
     }
 
-    // META.design_crc32 et paramètres courants
-    ddmp::DdmpLayout lay{};
-    ddmp::locate_records(new_map, new_len, lay);
-    if (!is_hmi && lay.meta_data_offset != 0) {
-        ddmp::write_le32(new_map + lay.meta_data_offset + 12, crc);
-    }
-    patch_params_from_shadow(new_map, new_len);
-    params_dirty_ = false;
-
+    uint8_t *buf = staging_buf_;
+    const size_t len = expected_len_;
     uint32_t seq = 0;
-    const bool is_ram = (active_origin_ == MapOrigin::Ram);
-    if (is_ram) {
-        // persist_map adopte le buffer comme nouvelle map RAM
+    size_t slot = 0;
+    const bool to_ram = (active_origin_ == MapOrigin::Ram);
+    if (!to_ram) {
+        if (!store_.is_ready()) {
+            std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,NO_PART\n");
+            return ESP_ERR_INVALID_STATE;
+        }
+        esp_err_t err = store_.save_map(buf, len, seq, &slot);
+        if (err == ESP_OK) {
+            err = store_.set_use_flash(true);
+        }
+        if (err != ESP_OK) {
+            std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,%s\n", esp_err_to_name(err));
+            return err;
+        }
+    }
+
+    // Rôles et contrôles de la nouvelle map (un bloc a pu recevoir un rôle ou être exposé
+    // sans que le programme change). Le DSP n'est pas rechargé : pas de coupure audio.
+    if (dsp_ != nullptr) {
+        dsp_->install_roles_from_ddmp(buf, len);
+    }
+    stage_ctrl(buf, len);
+
+    if (to_ram) {
         free_ram_map();
-        ram_map_ = new_map;
+        ram_map_ = buf;
+        staging_buf_ = nullptr;
+        set_active_ddmp(MapOrigin::Ram, staging_hdr_, len, 0, ram_map_);
+    } else {
+        ddmp::DdmpHeader saved{};
+        ddmp::parse_and_validate_header(buf, len, saved);
+        set_active_ddmp(MapOrigin::Flash, saved, len, seq, buf);
+        flash_slot_offset_ = slot;
+        flash_valid_ = true;
     }
-    const esp_err_t err = persist_map(new_map, new_len, is_ram, seq);
-    if (err != ESP_OK) {
-        std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:ERR,END,%s\n", esp_err_to_name(err));
-        return err;
-    }
-    if (is_hmi && config_ != nullptr) {
+    free_staging();
+
+    if (config_ != nullptr) {
         // Libellés / structure mis à jour par l'appli : les réglages en cours sont conservés
         config_->rekey_map_profile(hmi_.profile_id, hmi_.defaults_crc);
     }
-    std::snprintf(reply_buf, reply_buf_sz, "DSPDESIGN:OK,END,%s,%lu\n",
-                  origin_str(active_origin_), static_cast<unsigned long>(seq));
+    update_mux_map(hmi_);
+    activate_ctrl(hmi_.profile_id, true);
+    if (audio_ != nullptr) {
+        audio_->apply_all_eq_bands();  // rôles + contrôles réécrits depuis la NVS
+    }
+    ESP_LOGI(kTag, "DSPMAP:UPDATE '%s' (%s, seq=%lu, %u controles)", active_name_,
+             origin_str(active_origin_), static_cast<unsigned long>(seq), static_cast<unsigned>(ctrl_count()));
+    std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,UPDATE,%s,%lu\n", origin_str(active_origin_),
+                  static_cast<unsigned long>(seq));
+    return ESP_OK;
+}
+
+// ---------------------------------------------------------------------------
+// Contrôles génériques (enregistrement CTRL)
+// ---------------------------------------------------------------------------
+
+void DspMapService::stage_ctrl(const uint8_t *buf, size_t len) {
+    if (!build_ctrl_table(buf, len, pending_ctrl_)) {
+        ESP_LOGW(kTag, "Enregistrement CTRL invalide : aucun controle pour cette map");
+        pending_ctrl_.count = 0;
+    }
+}
+
+void DspMapService::activate_ctrl(uint32_t profile_id, bool carry_current) {
+    static CtrlBlob src;  // hors pile : appels séquentiels (tâche du répartiteur / boot)
+    src.count = 0;
+
+    bool same_profile = false;
+    bool save_old = false;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    same_profile = ctrl_profile_known_ && ctrl_profile_id_ == profile_id;
+    save_old = ctrl_dirty_ && ctrl_profile_known_ && !same_profile && !carry_current;
+    if (carry_current || same_profile) {
+        src.count = ctrl_.count;
+        for (uint8_t i = 0; i < ctrl_.count; ++i) {
+            src.e[i] = {ctrl_.items[i].id, ctrl_.items[i].addr, ctrl_.items[i].def, ctrl_vals_[i]};
+        }
+    }
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+
+    if (save_old) {
+        save_ctrl_values_now();  // réglages de la map sortante rangés avant la bascule
+    }
+    if (!carry_current && !same_profile) {
+        nvs_handle_t h = 0;
+        if (nvs_open(kCtrlNvsNamespace, NVS_READONLY, &h) == ESP_OK) {
+            char key[12];
+            ctrl_key(profile_id, key);
+            size_t sz = sizeof(src);
+            if (nvs_get_blob(h, key, &src, &sz) != ESP_OK || src.version != 1 ||
+                src.count > kCtrlMaxItems || sz < offsetof(CtrlBlob, e) + src.count * sizeof(CtrlSaved)) {
+                src.count = 0;
+            }
+            nvs_close(h);
+        }
+    }
+
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    ctrl_ = pending_ctrl_;
+    for (uint8_t i = 0; i < ctrl_.count; ++i) {
+        const CtrlItem &it = ctrl_.items[i];
+        float v = it.def;
+        // Valeur conservée seulement si le réglage est le même (id, adresse) et que l'appli
+        // n'a pas envoyé une nouvelle valeur initiale : sinon la valeur de la map gagne.
+        for (uint16_t k = 0; k < src.count; ++k) {
+            if (src.e[k].id == it.id && src.e[k].addr == it.addr && src.e[k].def == it.def) {
+                v = it.clamp(src.e[k].val);
+                break;
+            }
+        }
+        ctrl_vals_[i] = v;
+    }
+    ctrl_profile_id_ = profile_id;
+    ctrl_profile_known_ = true;
+    ctrl_dirty_ = true;
+    ctrl_dirty_since_ms_ = now_ms();
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+    ctrl_gen_.fetch_add(1);
+}
+
+void DspMapService::apply_all_controls_cb(void *ctx) {
+    static_cast<DspMapService *>(ctx)->apply_all_controls();
+}
+
+void DspMapService::apply_all_controls() {
+    if (dsp_ == nullptr || !dsp_->is_present()) {
+        return;
+    }
+    // Copies locales : peut être appelé depuis plusieurs tâches (fs, chargement de map)
+    uint16_t addrs[kCtrlMaxItems];
+    int32_t words[kCtrlMaxItems];
+    size_t n = 0;
+    const float fs = dsp_->sample_rate_hz();
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    for (uint8_t i = 0; i < ctrl_.count; ++i) {
+        int32_t w = 0;
+        if (encode_ctrl_value(ctrl_.items[i], ctrl_vals_[i], fs, &w, 1) == 1) {
+            addrs[n] = ctrl_.items[i].addr;
+            words[n] = w;
+            ++n;
+        }
+    }
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+    for (size_t k = 0; k < n; ++k) {
+        const esp_err_t err = dsp_->safeload_write(addrs[k], &words[k], 1);
+        if (err != ESP_OK) {
+            ESP_LOGW(kTag, "Controle @0x%03X non ecrit : %s", static_cast<unsigned>(addrs[k]), esp_err_to_name(err));
+        }
+    }
+}
+
+void DspMapService::save_ctrl_values_now() {
+    static CtrlBlob blob;  // hors pile
+    uint32_t pid = 0;
+    bool known = false;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    blob.version = 1;
+    blob.count = ctrl_.count;
+    for (uint8_t i = 0; i < ctrl_.count; ++i) {
+        blob.e[i] = {ctrl_.items[i].id, ctrl_.items[i].addr, ctrl_.items[i].def, ctrl_vals_[i]};
+    }
+    pid = ctrl_profile_id_;
+    known = ctrl_profile_known_;
+    ctrl_dirty_ = false;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+    if (!known) {
+        return;
+    }
+
+    nvs_handle_t h = 0;
+    esp_err_t err = nvs_open(kCtrlNvsNamespace, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "NVS controles : ouverture impossible (%s)", esp_err_to_name(err));
+        return;
+    }
+    char key[12];
+    ctrl_key(pid, key);
+    if (blob.count == 0) {
+        nvs_erase_key(h, key);  // map sans contrôle : rien à mémoriser
+    } else {
+        err = nvs_set_blob(h, key, &blob, offsetof(CtrlBlob, e) + blob.count * sizeof(CtrlSaved));
+    }
+
+    // LRU des maps mémorisées : la plus ancienne est effacée au-delà de kMaxCtrlProfiles
+    uint32_t lru[kMaxCtrlProfiles] = {};
+    size_t lru_sz = sizeof(lru);
+    if (nvs_get_blob(h, kCtrlNvsLru, lru, &lru_sz) != ESP_OK || lru_sz != sizeof(lru)) {
+        std::memset(lru, 0, sizeof(lru));
+    }
+    uint32_t next[kMaxCtrlProfiles] = {};
+    size_t w = 0;
+    if (blob.count > 0) {
+        next[w++] = pid;
+    }
+    for (size_t i = 0; i < kMaxCtrlProfiles; ++i) {
+        if (lru[i] == 0 || lru[i] == pid) {
+            continue;
+        }
+        if (w < kMaxCtrlProfiles) {
+            next[w++] = lru[i];
+        } else {
+            char old_key[12];
+            ctrl_key(lru[i], old_key);
+            nvs_erase_key(h, old_key);
+        }
+    }
+    nvs_set_blob(h, kCtrlNvsLru, next, sizeof(next));
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "NVS controles : sauvegarde echouee (%s)", esp_err_to_name(err));
+    }
+}
+
+bool DspMapService::fw_owns_addr(uint16_t addr) const {
+    if (dsp_ != nullptr) {
+        dsp::RoleEntry roles[dsp::kMaxRoles];
+        const size_t n = dsp_->copy_roles(roles, dsp::kMaxRoles);
+        for (size_t i = 0; i < n; ++i) {
+            if (addr >= roles[i].addr && addr < static_cast<uint32_t>(roles[i].addr) + roles[i].word_count) {
+                return true;
+            }
+        }
+    }
+    bool owned = false;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    owned = ctrl_.owns_addr(addr);
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+    return owned;
+}
+
+void DspMapService::emit_event(const char *line) {
+    if (event_cb_ != nullptr) {
+        event_cb_(line, event_ctx_);
+    }
+}
+
+uint8_t DspMapService::ctrl_count() const {
+    uint8_t n = 0;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    n = ctrl_.count;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+    return n;
+}
+
+bool DspMapService::ctrl_at(uint8_t index, CtrlItem &out_item, float &out_value) const {
+    bool ok = false;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    if (index < ctrl_.count) {
+        out_item = ctrl_.items[index];
+        out_value = ctrl_vals_[index];
+        ok = true;
+    }
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+    return ok;
+}
+
+bool DspMapService::ctrl_get(uint16_t id, float &out_value) const {
+    bool ok = false;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    const int i = ctrl_.index_of(id);
+    if (i >= 0) {
+        out_value = ctrl_vals_[i];
+        ok = true;
+    }
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+    return ok;
+}
+
+esp_err_t DspMapService::ctrl_set(uint16_t id, float value) {
+    uint16_t addr = 0;
+    int32_t word = 0;
+    float v = 0.0f;
+    bool ok = false;
+    const float fs = (dsp_ != nullptr) ? dsp_->sample_rate_hz() : 48000.0f;
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
+    }
+    const int i = ctrl_.index_of(id);
+    if (i >= 0) {
+        const CtrlItem &it = ctrl_.items[i];
+        v = it.clamp(value);
+        if (it.family == CtrlFamily::Bool) {
+            v = (v >= 0.5f) ? 1.0f : 0.0f;
+        } else if (it.family == CtrlFamily::Index) {
+            v = std::round(v);
+        }
+        ok = encode_ctrl_value(it, v, fs, &word, 1) == 1;
+        if (ok) {
+            ctrl_vals_[i] = v;
+            addr = it.addr;
+            ctrl_dirty_ = true;
+            ctrl_dirty_since_ms_ = now_ms();
+        }
+    }
+    if (ctrl_mutex_ != nullptr) {
+        xSemaphoreGive(ctrl_mutex_);
+    }
+    if (!ok) {
+        return (i < 0) ? ESP_ERR_NOT_FOUND : ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = ESP_OK;
+    if (audio_ != nullptr) {
+        err = audio_->write_dsp_params(addr, &word, 1);  // sous verrou audio (pas pendant un rechargement)
+    } else if (dsp_ != nullptr && dsp_->is_present()) {
+        err = dsp_->safeload_write(addr, &word, 1);
+    }
+    char evt[48];
+    std::snprintf(evt, sizeof(evt), "EVT:CTRL,%u,%.3f", static_cast<unsigned>(id), static_cast<double>(v));
+    emit_event(evt);
+    return err;
+}
+
+esp_err_t DspMapService::handle_ctrl(const char *line, EventFn emit, void *emit_ctx) {
+    if (line == nullptr || emit == nullptr) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char clean[96];
+    size_t n = std::strlen(line);
+    while (n > 0 && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ')) {
+        --n;
+    }
+    if (n >= sizeof(clean)) {
+        emit("CTRL:ERR,LINE_TOO_LONG\n", emit_ctx);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    std::memcpy(clean, line, n);
+    clean[n] = '\0';
+    const char *arg = clean + 5;  // après "CTRL:"
+    char out[96];
+
+    if (equals_ci(arg, "LIST")) {
+        CtrlItem it{};
+        float v = 0.0f;
+        uint8_t count = 0;
+        for (uint8_t i = 0; ctrl_at(i, it, v); ++i) {
+            std::snprintf(out, sizeof(out), "CTRL:ITEM,%u,%u,%.3f,%.3f,%.3f,%.3f,%s\n",
+                          static_cast<unsigned>(it.id), static_cast<unsigned>(it.family),
+                          static_cast<double>(it.min), static_cast<double>(it.max),
+                          static_cast<double>(it.step), static_cast<double>(v), it.label);
+            emit(out, emit_ctx);
+            ++count;
+        }
+        std::snprintf(out, sizeof(out), "CTRL:END,%u\n", static_cast<unsigned>(count));
+        emit(out, emit_ctx);
+        return ESP_OK;
+    }
+
+    const bool is_get = starts_with_ci(arg, "GET,");
+    const bool is_set = starts_with_ci(arg, "SET,");
+    if (!is_get && !is_set) {
+        emit("CTRL:ERR,CMD_INCONNUE\n", emit_ctx);
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *id_str = arg + 4;
+    const char *comma = std::strchr(id_str, ',');
+    const size_t id_len = (comma != nullptr) ? static_cast<size_t>(comma - id_str) : std::strlen(id_str);
+    uint32_t id = 0;
+    if (!parse_u32_dec(id_str, id_len, id) || id > 0xFFFF || (is_get && comma != nullptr) ||
+        (is_set && comma == nullptr)) {
+        emit(is_get ? "CTRL:ERR,GET,BAD_ARGS\n" : "CTRL:ERR,SET,BAD_ARGS\n", emit_ctx);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (is_set) {
+        float value = 0.0f;
+        if (!parse_float(comma + 1, value)) {
+            emit("CTRL:ERR,SET,BAD_VALUE\n", emit_ctx);
+            return ESP_ERR_INVALID_ARG;
+        }
+        const esp_err_t err = ctrl_set(static_cast<uint16_t>(id), value);
+        if (err == ESP_ERR_NOT_FOUND) {
+            emit("CTRL:ERR,SET,UNKNOWN_ID\n", emit_ctx);
+            return err;
+        }
+        if (err != ESP_OK) {
+            std::snprintf(out, sizeof(out), "CTRL:ERR,SET,%s\n", esp_err_to_name(err));
+            emit(out, emit_ctx);
+            return err;
+        }
+    }
+    float v = 0.0f;
+    if (!ctrl_get(static_cast<uint16_t>(id), v)) {
+        emit("CTRL:ERR,GET,UNKNOWN_ID\n", emit_ctx);
+        return ESP_ERR_NOT_FOUND;
+    }
+    std::snprintf(out, sizeof(out), "CTRL:VAL,%u,%.3f\n", static_cast<unsigned>(id), static_cast<double>(v));
+    emit(out, emit_ctx);
     return ESP_OK;
 }
 

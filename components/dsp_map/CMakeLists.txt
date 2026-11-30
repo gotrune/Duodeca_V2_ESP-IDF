@@ -4,6 +4,7 @@ idf_component_register(
         "src/dspmap_store.cpp"
         "src/dspmap_service.cpp"
         "src/hmi_profile.cpp"
+        "src/ctrl_table.cpp"
     INCLUDE_DIRS
         "include"
     REQUIRES

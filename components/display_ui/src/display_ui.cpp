@@ -1,5 +1,6 @@
 #include "ui_internal.hpp"
 #include "ui_map_view.hpp"
+#include "dspmap_service.hpp"
 #include "ui_debug.hpp"
 
 #include <algorithm>
@@ -39,6 +40,13 @@ void reset_focus_for_page(PageId page, UiState &s, int64_t now_ms) {
             s.selected_param = param_id::kDelay1;
             s.selected_delay_index = 0;
             break;
+        case PageId::AnalogVolume:
+            s.selected_param = param_id::kAnaVol1;
+            s.selected_avol_index = 0;
+            break;
+        case PageId::Modules:
+            s.selected_param = param_id::kNone;
+            break;
         case PageId::NumericKeypad:
             s.selected_keypad_key = 15;
             s.input_block_until_ms = now_ms + 500;
@@ -72,6 +80,10 @@ void cycle_parameter(int dir, PageId page, UiState &s) {
         const int n = std::max<int>(1, map_view().delay_count);
         s.selected_delay_index = ((s.selected_delay_index + dir) % n + n) % n;
         s.selected_param = param_id::kDelay1 + s.selected_delay_index;
+    } else if (page == PageId::AnalogVolume) {
+        const int n = std::max<int>(1, map_view().vol_count);
+        s.selected_avol_index = ((s.selected_avol_index + dir) % n + n) % n;
+        s.selected_param = param_id::kAnaVol1 + s.selected_avol_index;
     }
 }
 
@@ -246,6 +258,16 @@ void handle_encoder_tft(int32_t raw_delta, int32_t accel_delta, PageId page,
         return;
     }
 
+    if (page == PageId::AnalogVolume) {
+        avol_adjust(s, svc, s.selected_avol_index, 0.5f * static_cast<float>(accel_delta));
+        return;
+    }
+
+    if (page == PageId::Modules) {
+        modules_adjust(s, svc, s.mod_sel, static_cast<int>(accel_delta));
+        return;
+    }
+
     if (page == PageId::Delay && svc.audio != nullptr) {
         const uint8_t cell = mv_delay_cell(s.selected_delay_index);
         if (cell == 0) {
@@ -264,6 +286,7 @@ void handle_ir_tft(const input::IrEvent &ir, PageId page, UiState &s,
 
     if (ir.button == IrButton::Menu) {
         if (page == PageId::Calib || page == PageId::Amp || page == PageId::LcdConfig ||
+            page == PageId::Modules ||
             page == PageId::BluetoothInfo || page == PageId::AzertyKeyboard ||
             page == PageId::Registers || page == PageId::General) {
             request_page(s, PageId::Config);
@@ -285,16 +308,20 @@ void handle_ir_tft(const input::IrEvent &ir, PageId page, UiState &s,
         switch (ir.button) {
             case IrButton::Left:
                 if (s.ir_config_index < 6 && (s.ir_config_index % 2) == 1) --s.ir_config_index;
+                else if (s.ir_config_index == 7) s.ir_config_index = 6;
                 break;
             case IrButton::Right:
                 if (s.ir_config_index < 6 && (s.ir_config_index % 2) == 0) ++s.ir_config_index;
+                else if (s.ir_config_index == 6 && s.cfg_has_modules) s.ir_config_index = 7;
                 break;
             case IrButton::Down:
                 if (s.ir_config_index < 4) s.ir_config_index += 2;
+                else if (s.ir_config_index == 5 && s.cfg_has_modules) s.ir_config_index = 7;
                 else if (s.ir_config_index < 6) s.ir_config_index = 6;
                 break;
             case IrButton::Up:
                 if (s.ir_config_index == 6) s.ir_config_index = 4;
+                else if (s.ir_config_index == 7) s.ir_config_index = 5;
                 else if (s.ir_config_index >= 2) s.ir_config_index -= 2;
                 break;
             case IrButton::Ok:
@@ -375,6 +402,36 @@ void handle_ir_tft(const input::IrEvent &ir, PageId page, UiState &s,
             case IrButton::Up: cycle_parameter(-1, PageId::Delay, s); break;
             case IrButton::Right: handle_encoder_tft(+1, +2, PageId::Delay, s, svc); break;
             case IrButton::Left: handle_encoder_tft(-1, -2, PageId::Delay, s, svc); break;
+            case IrButton::Ok:  // OK : volumes analogiques de la map
+                if (map_view().vol_count > 0 && now_ms >= s.input_block_until_ms) {
+                    request_page(s, PageId::AnalogVolume);
+                }
+                break;
+            default: break;
+        }
+        return;
+    }
+
+    if (page == PageId::Modules) {
+        switch (ir.button) {
+            case IrButton::Down: modules_select(s, svc, +1); break;
+            case IrButton::Up: modules_select(s, svc, -1); break;
+            case IrButton::Right: modules_adjust(s, svc, s.mod_sel, +1); break;
+            case IrButton::Left: modules_adjust(s, svc, s.mod_sel, -1); break;
+            default: break;
+        }
+        return;
+    }
+
+    if (page == PageId::AnalogVolume) {
+        switch (ir.button) {
+            case IrButton::Down: cycle_parameter(+1, PageId::AnalogVolume, s); break;
+            case IrButton::Up: cycle_parameter(-1, PageId::AnalogVolume, s); break;
+            case IrButton::Right: handle_encoder_tft(+1, +1, PageId::AnalogVolume, s, svc); break;
+            case IrButton::Left: handle_encoder_tft(-1, -1, PageId::AnalogVolume, s, svc); break;
+            case IrButton::Ok:  // OK : bascule G+D liés / indépendants
+                s.avol_linked = !s.avol_linked;
+                break;
             default: break;
         }
         return;
@@ -415,7 +472,8 @@ void handle_ir_tft(const input::IrEvent &ir, PageId page, UiState &s,
             } else if (s.selected_param == param_id::kMainEq) {
                 if (map_view().band_count > 0) request_page(s, PageId::Eq);
             } else if (s.selected_param == param_id::kMainDelay) {
-                if (map_view().delay_count > 0) request_page(s, PageId::Delay);
+                const PageId next = delay_or_volume_page();  // délais, sinon volumes analogiques
+                if (next != PageId::Main) request_page(s, next);
             } else if (s.selected_param == param_id::kMainVolume) {
                 char buf[12];
                 std::snprintf(buf, sizeof(buf), "%.1f", static_cast<double>(cfg.volume_general_db));
@@ -746,8 +804,14 @@ void DisplayUi::render_tick() {
         if (s.selected_delay_index >= mv.delay_count) {
             s.selected_delay_index = 0;
         }
+        if (s.selected_avol_index >= mv.vol_count) {
+            s.selected_avol_index = 0;
+        }
         if ((current_page_ == PageId::Eq && mv.band_count == 0) ||
-            (current_page_ == PageId::Delay && mv.delay_count == 0)) {
+            (current_page_ == PageId::Delay && mv.delay_count == 0) ||
+            (current_page_ == PageId::AnalogVolume && mv.vol_count == 0) ||
+            (current_page_ == PageId::Modules &&
+             (services_.dsp_map == nullptr || services_.dsp_map->ctrl_count() == 0))) {
             request_page(s, PageId::Main);
         }
         s.force_redraw = true;
@@ -797,7 +861,11 @@ void DisplayUi::render_tick() {
             if (in_ev.button_event == input::ButtonEvent::LongPress) {
                 reset_focus_for_page(current_page_, s, now_ms);
             } else if (in_ev.button_event == input::ButtonEvent::ShortPress) {
-                cycle_parameter(+1, current_page_, s);
+                if (current_page_ == PageId::Modules) {
+                    modules_select(s, services_, +1);  // contrôle suivant
+                } else {
+                    cycle_parameter(+1, current_page_, s);
+                }
             }
         } else if (in_ev.type == input::InputEventType::Ir) {
             handle_ir_tft(in_ev.ir, current_page_, s, services_, now_ms);
@@ -833,6 +901,12 @@ void DisplayUi::render_tick() {
                     case PageId::Delay:
                         page_delay_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty),
                                          tft_, cur_theme, s, services_);
+                        break;
+                    case PageId::AnalogVolume:
+                        page_avol_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
+                        break;
+                    case PageId::Modules:
+                        page_modules_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
                         break;
                     case PageId::Config:
                         page_config_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty),
@@ -921,6 +995,8 @@ void DisplayUi::render_tick() {
             case PageId::Main: page_main_begin(tft_, theme, s, services_); break;
             case PageId::Eq: page_eq_begin(tft_, theme, s, services_); break;
             case PageId::Delay: page_delay_begin(tft_, theme, s, services_); break;
+            case PageId::AnalogVolume: page_avol_begin(tft_, theme, s, services_); break;
+            case PageId::Modules: page_modules_begin(tft_, theme, s, services_); break;
             case PageId::Config: page_config_begin(tft_, theme, s, services_); break;
             case PageId::Amp: page_amp_begin(tft_, theme, s, services_); break;
             case PageId::Registers: page_registers_begin(tft_, theme, s); break;
@@ -937,6 +1013,8 @@ void DisplayUi::render_tick() {
             case PageId::Main: page_main_update(tft_, theme, s, services_); break;
             case PageId::Eq: page_eq_update(tft_, theme, s, services_); break;
             case PageId::Delay: page_delay_update(tft_, theme, s, services_); break;
+            case PageId::AnalogVolume: page_avol_update(tft_, theme, s, services_); break;
+            case PageId::Modules: page_modules_update(tft_, theme, s, services_); break;
             case PageId::Config: page_config_update(tft_, theme, s); break;
             case PageId::Amp: page_amp_update(tft_, theme, s, services_, now_ms); break;
             case PageId::Registers: page_registers_update(tft_, theme, s, services_, now_ms); break;

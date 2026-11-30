@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include "board_pins.hpp"
 #include "driver/i2s_std.h"
@@ -246,7 +247,7 @@ esp_err_t AudioManager::select_source(AudioSource source) {
     }
 
     esp_err_t err = ESP_OK;
-    const uint8_t dsp_mux_idx = (source == AudioSource::Spdif) ? 2 : src_idx;
+    const uint8_t dsp_mux_idx = mux_index_for(src_idx);  // entrée du sélecteur décrite par la map
     if (dsp_ != nullptr && dsp_->is_present()) {
         err = dsp_->set_source_mux(dsp_mux_idx);
         if (err == ESP_ERR_NOT_SUPPORTED) {
@@ -445,6 +446,82 @@ esp_err_t AudioManager::set_delay_ms(uint8_t delay_cell, float delay_ms) {
     return err;
 }
 
+esp_err_t AudioManager::set_analog_volume_db(uint8_t channel_mask, float gain_db) {
+    channel_mask &= 0x03U;
+    if (channel_mask == 0 || !std::isfinite(gain_db)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const float clamped = std::clamp(gain_db, cfg::kAnalogVolMinDb, cfg::kAnalogVolMaxDb);
+    if (audio_mutex_ != nullptr) {
+        xSemaphoreTake(audio_mutex_, portMAX_DELAY);
+    }
+    if (config_ != nullptr) {
+        SemaphoreHandle_t cfg_mtx = config_->mutex();
+        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+            for (uint8_t ch = 0; ch < 2; ++ch) {
+                if ((channel_mask & (1U << ch)) != 0) {
+                    config_->config().analog_vol_db[ch] = clamped;
+                }
+            }
+            config_->mark_dirty(cfg::SaveMask::AnalogVol);
+            if (cfg_mtx != nullptr) {
+                xSemaphoreGive(cfg_mtx);
+            }
+        }
+    }
+    esp_err_t err = ESP_OK;
+    if (dsp_ != nullptr && dsp_->is_present()) {
+        err = dsp_->set_analog_volume_db(channel_mask, clamped);
+    }
+    if (audio_mutex_ != nullptr) {
+        xSemaphoreGive(audio_mutex_);
+    }
+    return err;
+}
+
+esp_err_t AudioManager::write_dsp_params(uint16_t addr, const int32_t *words, size_t count) {
+    if (words == nullptr || count == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (dsp_ == nullptr || !dsp_->is_present()) {
+        return ESP_OK;
+    }
+    if (audio_mutex_ != nullptr) {
+        xSemaphoreTake(audio_mutex_, portMAX_DELAY);
+    }
+    const esp_err_t err = dsp_->safeload_write(addr, words, count);
+    if (audio_mutex_ != nullptr) {
+        xSemaphoreGive(audio_mutex_);
+    }
+    return err;
+}
+
+bool AudioManager::has_analog_volume(uint8_t channel) const {
+    return dsp_ != nullptr && dsp_->has_analog_volume(channel);
+}
+
+bool AudioManager::analog_volume_db(uint8_t channel, float &out_db) const {
+    if (channel > 1 || !has_analog_volume(channel)) {
+        return false;
+    }
+    if (config_ != nullptr) {
+        SemaphoreHandle_t cfg_mtx = config_->mutex();
+        float v = NAN;
+        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+            v = config_->config().analog_vol_db[channel];
+            if (cfg_mtx != nullptr) {
+                xSemaphoreGive(cfg_mtx);
+            }
+        }
+        if (std::isfinite(v)) {
+            out_db = v;
+            return true;
+        }
+    }
+    // Jamais réglé : valeur compilée dans la map (copie de la Parameter RAM)
+    return dsp_->read_analog_volume_db(channel, &out_db);
+}
+
 esp_err_t AudioManager::select_sample_rate(SampleRate rate, bool is_boot) {
     if (static_cast<uint8_t>(rate) > 3) {
         return ESP_ERR_INVALID_ARG;
@@ -466,6 +543,7 @@ esp_err_t AudioManager::apply_all_eq_and_delays_locked() {
 
     std::array<dsp::EqBandConfig, dsp::kNumEqBands> eq_copy{};
     std::array<float, 3> delays_copy = {1.0f, 1.0f, 1.0f};
+    std::array<float, 2> avol_copy = {NAN, NAN};
     SemaphoreHandle_t cfg_mtx = config_->mutex();
     if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
         for (size_t i = 0; i < dsp::kNumEqBands; ++i) {
@@ -473,6 +551,9 @@ esp_err_t AudioManager::apply_all_eq_and_delays_locked() {
         }
         for (size_t i = 0; i < 3; ++i) {
             delays_copy[i] = config_->config().delays_ms[i];
+        }
+        for (size_t i = 0; i < 2; ++i) {
+            avol_copy[i] = config_->config().analog_vol_db[i];
         }
         if (cfg_mtx != nullptr) {
             xSemaphoreGive(cfg_mtx);
@@ -497,6 +578,23 @@ esp_err_t AudioManager::apply_all_eq_and_delays_locked() {
                      static_cast<unsigned>(cell), esp_err_to_name(err));
             return err;
         }
+    }
+
+    // Volumes analogiques réglés par l'utilisateur (NaN = garder la valeur de la map)
+    for (uint8_t ch = 0; ch < 2; ++ch) {
+        if (!std::isfinite(avol_copy[ch])) {
+            continue;
+        }
+        esp_err_t err = dsp_->set_analog_volume_db(static_cast<uint8_t>(1U << ch), avol_copy[ch]);
+        if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
+            ESP_LOGE(kTag, "Echec volume analogique %c : %s", ch == 0 ? 'G' : 'D', esp_err_to_name(err));
+            return err;
+        }
+    }
+
+    // Contrôles génériques de la map (DspMapService), après les rôles
+    if (post_apply_cb_ != nullptr) {
+        post_apply_cb_(post_apply_ctx_);
     }
 
     return ESP_OK;
@@ -567,19 +665,13 @@ esp_err_t AudioManager::execute_dsp_reload(esp_err_t (*loader_fn)(void *ctx), vo
 
         if (err == ESP_OK) {
             const uint8_t cur_src = current_source_.load();
-            const uint8_t dsp_mux_idx = (cur_src == 3) ? 2 : cur_src;
+            const uint8_t dsp_mux_idx = mux_index_for(cur_src);
             esp_err_t mux_err = dsp_->set_source_mux(dsp_mux_idx);
             if (mux_err != ESP_OK && mux_err != ESP_ERR_NOT_SUPPORTED) {
                 err = mux_err;
             }
         }
 
-        if (err == ESP_OK) {
-            esp_err_t av_err = dsp_->reapply_analog_volume();
-            if (av_err != ESP_OK && av_err != ESP_ERR_NOT_SUPPORTED) {
-                err = av_err;
-            }
-        }
     }
 
     vTaskDelay(pdMS_TO_TICKS(10));

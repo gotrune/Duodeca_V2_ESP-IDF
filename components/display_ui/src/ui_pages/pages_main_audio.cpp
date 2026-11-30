@@ -2,6 +2,7 @@
 #include "ui_map_view.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -36,6 +37,54 @@ constexpr Rect kRectsDelay[4] = {
     {40, 170, 400, 65},  // 2: Delai 3 (Numerique 2)
     {20, 250, 120, 50},  // 3: RETOUR
 };
+
+constexpr Rect kRectDelayToVol{340, 250, 120, 50};  // Page Delay : accès aux volumes analogiques
+
+constexpr Rect kRectsAVol[5] = {
+    {40, 30, 400, 85},    // 0: Volume analogique, emplacement 0 (G)
+    {40, 130, 400, 85},   // 1: Volume analogique, emplacement 1 (D)
+    {20, 250, 120, 50},   // 2: RETOUR
+    {180, 250, 120, 50},  // 3: LIER G/D
+    {340, 250, 120, 50},  // 4: DELAY (si la map a des délais)
+};
+
+/** @brief Libellé du bouton d'accueil menant aux délais / volumes analogiques. */
+const char *main_delay_btn_label() {
+    const UiMapView &mv = map_view();
+    return (mv.delay_count == 0 && mv.vol_count > 0) ? "VOLUME" : "DELAY";
+}
+
+bool avol_value(const UiServices &svc, int slot, float &out_db) {
+    const uint8_t ch = mv_vol_channel(slot);
+    return ch <= 1 && svc.audio != nullptr && svc.audio->analog_volume_db(ch, out_db);
+}
+
+void draw_avol_card(St7796Spi &tft, const UiTheme &theme, int slot, bool ok, float value_db,
+                    bool is_selected) {
+    const Rect &r = kRectsAVol[slot];
+    const uint16_t bg_col = is_selected ? theme.accent_primary : theme.bg_surface;
+    tft.fill_round_rect(r.x, r.y, r.w, r.h, 12, bg_col);
+    tft.draw_round_rect(r.x, r.y, r.w, r.h, 12, theme.border);
+    tft.draw_text(mv_vol_label(slot), r.x + 15, r.y + 14, 2, theme.text_primary, bg_col,
+                  TextDatum::TopLeft);
+    char val_str[16];
+    if (ok) {
+        std::snprintf(val_str, sizeof(val_str), "%+.1f dB", static_cast<double>(value_db));
+    } else {
+        std::snprintf(val_str, sizeof(val_str), "--");
+    }
+    tft.draw_text(val_str, static_cast<int16_t>(r.x + r.w - 15), static_cast<int16_t>(r.y + 12),
+                  2, theme.text_primary, bg_col, TextDatum::TopRight);
+    const Rect slider_rect{static_cast<int16_t>(r.x + 15), static_cast<int16_t>(r.y + 50),
+                           static_cast<int16_t>(r.w - 30), 20};
+    draw_slider(tft, theme, slider_rect, ok ? value_db : cfg::kAnalogVolMinDb,
+                cfg::kAnalogVolMinDb, cfg::kAnalogVolMaxDb);
+}
+
+void draw_avol_link_button(St7796Spi &tft, const UiTheme &theme, bool linked) {
+    draw_neon_button(tft, theme, kRectsAVol[3], linked ? "G+D LIES" : "G / D", theme.accent_secondary,
+                     linked);
+}
 
 GaugeConfig make_vol_gauge(const UiTheme &theme) {
     return GaugeConfig{
@@ -150,7 +199,7 @@ void page_main_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiS
                      s.selected_param == param_id::kMainConfig);
     draw_neon_button(tft, theme, kRectsMain[6], "EQ", theme.accent_success,
                      s.selected_param == param_id::kMainEq);
-    draw_neon_button(tft, theme, kRectsMain[7], "DELAY", theme.accent_error,
+    draw_neon_button(tft, theme, kRectsMain[7], main_delay_btn_label(), theme.accent_error,
                      s.selected_param == param_id::kMainDelay);
 
     // La jauge vient d'être dessinée avec la valeur et la sélection courantes ;
@@ -296,7 +345,7 @@ void page_main_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const Ui
         s.main_last_hl_eq = hl_eq;
     }
     if (hl_del != s.main_last_hl_delay) {
-        draw_neon_button(tft, theme, kRectsMain[7], "DELAY", theme.accent_error, hl_del);
+        draw_neon_button(tft, theme, kRectsMain[7], main_delay_btn_label(), theme.accent_error, hl_del);
         s.main_last_hl_delay = hl_del;
     }
 }
@@ -347,7 +396,8 @@ bool page_main_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
         return true;
     }
     if (kRectsMain[7].contains(x, y)) {
-        if (map_view().delay_count > 0) request_page(s, PageId::Delay);
+        const PageId next = delay_or_volume_page();  // délais, sinon volumes analogiques
+        if (next != PageId::Main) request_page(s, next);
         return true;
     }
     return false;
@@ -551,6 +601,9 @@ void page_delay_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const Ui
         s.delay_last_vals[i] = delay_value(cfg, i);
     }
     draw_neon_button(tft, theme, kRectsDelay[3], "RETOUR", theme.accent_primary, false);
+    if (map_view().vol_count > 0) {
+        draw_neon_button(tft, theme, kRectDelayToVol, "VOL ANA", theme.accent_secondary, false);
+    }
     s.delay_last_fs = cfg.framerate;
     s.delay_last_sel = s.selected_delay_index;
 }
@@ -579,6 +632,10 @@ bool page_delay_touch(int16_t x, int16_t y, St7796Spi &tft, const UiTheme &theme
         request_page(s, PageId::Main);
         return true;
     }
+    if (map_view().vol_count > 0 && kRectDelayToVol.contains(x, y)) {
+        request_page(s, PageId::AnalogVolume);
+        return true;
+    }
 
     for (int i = 0; i < map_view().delay_count; ++i) {
         if (kRectsDelay[i].contains(x, y)) {
@@ -599,6 +656,106 @@ bool page_delay_touch(int16_t x, int16_t y, St7796Spi &tft, const UiTheme &theme
             page_delay_update(tft, theme, s, svc);
             return true;
         }
+    }
+    return false;
+}
+
+// =============================================================================
+// Page AnalogVolume (rôles VOL_ANALOG_L / VOL_ANALOG_R de la map active)
+// =============================================================================
+PageId delay_or_volume_page() {
+    const UiMapView &mv = map_view();
+    if (mv.delay_count > 0) return PageId::Delay;
+    if (mv.vol_count > 0) return PageId::AnalogVolume;
+    return PageId::Main;
+}
+
+void avol_adjust(UiState &s, const UiServices &svc, int slot, float delta_db) {
+    const uint8_t ch = mv_vol_channel(slot);
+    float cur = 0.0f;
+    if (ch > 1 || svc.audio == nullptr || !svc.audio->analog_volume_db(ch, cur)) {
+        return;
+    }
+    const float next = std::clamp(cur + delta_db, cfg::kAnalogVolMinDb, cfg::kAnalogVolMaxDb);
+    const bool both = s.avol_linked && map_view().vol_count >= 2;
+    const uint8_t mask = both ? 0x03U : static_cast<uint8_t>(1U << ch);
+    svc.audio->set_analog_volume_db(mask, next);
+}
+
+void page_avol_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
+    const int n = map_view().vol_count;
+    if (s.selected_avol_index >= n) {
+        s.selected_avol_index = 0;
+    }
+    s.selected_param = param_id::kAnaVol1 + s.selected_avol_index;
+    tft.fill_screen(theme.bg_deep);
+    for (int i = 0; i < n; ++i) {
+        float v = 0.0f;
+        const bool ok = avol_value(svc, i, v);
+        draw_avol_card(tft, theme, i, ok, v, i == s.selected_avol_index);
+        s.avol_last_vals[i] = ok ? v : -999.0f;
+    }
+    draw_neon_button(tft, theme, kRectsAVol[2], "RETOUR", theme.accent_primary, false);
+    if (n >= 2) {
+        draw_avol_link_button(tft, theme, s.avol_linked);
+    }
+    if (map_view().delay_count > 0) {
+        draw_neon_button(tft, theme, kRectsAVol[4], "DELAY", theme.accent_error, false);
+    }
+    s.avol_last_sel = s.selected_avol_index;
+    s.avol_last_linked = s.avol_linked;
+}
+
+void page_avol_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
+    const int n = map_view().vol_count;
+    const bool sel_changed = (s.selected_avol_index != s.avol_last_sel);
+    for (int i = 0; i < n; ++i) {
+        float v = 0.0f;
+        const bool ok = avol_value(svc, i, v);
+        const float shown = ok ? v : -999.0f;
+        if (sel_changed || s.avol_last_vals[i] != shown) {
+            draw_avol_card(tft, theme, i, ok, v, i == s.selected_avol_index);
+            s.avol_last_vals[i] = shown;
+        }
+    }
+    if (n >= 2 && s.avol_last_linked != s.avol_linked) {
+        draw_avol_link_button(tft, theme, s.avol_linked);
+    }
+    s.avol_last_sel = s.selected_avol_index;
+    s.avol_last_linked = s.avol_linked;
+}
+
+bool page_avol_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
+    if (kRectsAVol[2].contains(x, y)) {
+        request_page(s, PageId::Main);
+        return true;
+    }
+    const int n = map_view().vol_count;
+    if (n >= 2 && kRectsAVol[3].contains(x, y)) {
+        s.avol_linked = !s.avol_linked;
+        return true;
+    }
+    if (map_view().delay_count > 0 && kRectsAVol[4].contains(x, y)) {
+        request_page(s, PageId::Delay);
+        return true;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!kRectsAVol[i].contains(x, y)) {
+            continue;
+        }
+        s.selected_avol_index = i;
+        s.selected_param = param_id::kAnaVol1 + i;
+        const Rect &r = kRectsAVol[i];
+        const Rect slider_rect{static_cast<int16_t>(r.x + 15), static_cast<int16_t>(r.y + 40),
+                               static_cast<int16_t>(r.w - 30), 40};  // zone tactile élargie
+        float cur = 0.0f;
+        if (slider_rect.contains(x, y) && avol_value(svc, i, cur)) {
+            const float norm = std::clamp(
+                static_cast<float>(x - slider_rect.x) / static_cast<float>(slider_rect.w), 0.0f, 1.0f);
+            const float target = cfg::kAnalogVolMinDb + norm * (cfg::kAnalogVolMaxDb - cfg::kAnalogVolMinDb);
+            avol_adjust(s, svc, i, std::round(target * 2.0f) / 2.0f - cur);  // pas de 0,5 dB
+        }
+        return true;
     }
     return false;
 }

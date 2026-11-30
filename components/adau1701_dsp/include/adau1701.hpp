@@ -144,6 +144,12 @@ public:
     /** @brief Restaure la table des rôles de la map d'usine embarquée (DDMP). */
     void use_builtin_roles();
 
+    /**
+     * @brief Installe la table des rôles d'un buffer DDMP validé SANS recharger le DSP
+     *        (DSPMAP:UPDATE : même programme, rôles éventuellement réassignés).
+     */
+    void install_roles_from_ddmp(const uint8_t *ddmp_buf, size_t total_len);
+
     /** @brief Résout l'adresse et le nombre de mots d'un rôle dans la table active. */
     bool role_addr(uint16_t role_id, uint16_t *out_addr, uint16_t *out_words = nullptr) const;
     size_t role_count() const;
@@ -173,6 +179,15 @@ public:
 
     /** @brief Réapplique le dernier volume analogique mémorisé en RAM après rechargement DSP. */
     esp_err_t reapply_analog_volume();
+
+    /**
+     * @brief Volume analogique actuellement en Parameter RAM (copie shadow) pour la voie
+     *        `channel` (0 = G / rôle 48, 1 = D / rôle 49). false si le rôle est absent de la map.
+     */
+    bool read_analog_volume_db(uint8_t channel, float *out_db) const;
+
+    /** @brief true si la map active porte le rôle de volume analogique de la voie (0 = G, 1 = D). */
+    bool has_analog_volume(uint8_t channel) const;
 
     /**
      * @brief Écriture sécurisée via registres Safeload (0x0810..0x0819).

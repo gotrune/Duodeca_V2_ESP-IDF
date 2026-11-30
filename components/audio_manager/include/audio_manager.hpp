@@ -85,6 +85,52 @@ public:
     esp_err_t set_delay_ms(uint8_t delay_cell, float delay_ms);
 
     /**
+     * @brief Volume analogique DSP (rôles 48/49) : bit0 = G, bit1 = D. La valeur est
+     *        mémorisée (NVS) et réappliquée après chaque rechargement de map / changement
+     *        de fréquence. ESP_ERR_NOT_SUPPORTED si aucune voie demandée n'existe dans la map.
+     */
+    esp_err_t set_analog_volume_db(uint8_t channel_mask, float gain_db);
+
+    /**
+     * @brief Volume analogique courant de la voie (0 = G, 1 = D) : valeur réglée par
+     *        l'utilisateur, sinon celle compilée dans la map. false si le rôle est absent.
+     */
+    bool analog_volume_db(uint8_t channel, float &out_db) const;
+    bool has_analog_volume(uint8_t channel) const;
+
+    /**
+     * @brief Écriture Safeload de mots Parameter RAM sous verrou audio (jamais pendant un
+     *        rechargement de map). Utilisé par les contrôles génériques de la map (CTRL).
+     */
+    esp_err_t write_dsp_params(uint16_t addr, const int32_t *words, size_t count);
+
+    /**
+     * @brief Rappel exécuté après chaque réapplication EQ / délais / volumes (chargement de
+     *        map, changement de fréquence), verrou audio tenu : il ne doit pas rappeler
+     *        AudioManager. Sert à réécrire les contrôles génériques de la map.
+     */
+    /**
+     * @brief Entrée du sélecteur DSP (rôle SOURCE_MUX) pour l'entrée physique `phys`
+     *        (0 = Ana, 1 = BT, 2 = USB, 3 = SPDIF), telle que décrite par la map active
+     *        (HmiSource.mux_index). Sans résolveur : 0, 1, 2, 2 (câblage historique).
+     */
+    uint8_t mux_index_for(uint8_t phys) const {
+        if (mux_resolver_ != nullptr) {
+            return mux_resolver_(phys, mux_resolver_ctx_);
+        }
+        return (phys >= 3) ? 2 : phys;
+    }
+    void set_mux_resolver(uint8_t (*fn)(uint8_t phys, void *ctx), void *ctx) {
+        mux_resolver_ = fn;
+        mux_resolver_ctx_ = ctx;
+    }
+
+    void set_post_apply_callback(void (*cb)(void *ctx), void *ctx) {
+        post_apply_cb_ = cb;
+        post_apply_ctx_ = ctx;
+    }
+
+    /**
      * @brief Exécute un rechargement DSP complet sous verrou audio_mutex_ :
      *        mute amplis -> loader_fn(ctx) -> pre_apply_fn(pre_apply_ctx) -> réapplication
      *        EQ/délais/source/vol analogique -> démute.
@@ -146,6 +192,10 @@ private:
     void *bt_audio_cb_ctx_ = nullptr;
     AudioEventCallback event_cb_ = nullptr;
     void *event_cb_ctx_ = nullptr;
+    void (*post_apply_cb_)(void *ctx) = nullptr;
+    uint8_t (*mux_resolver_)(uint8_t phys, void *ctx) = nullptr;
+    void *mux_resolver_ctx_ = nullptr;
+    void *post_apply_ctx_ = nullptr;
     std::atomic<uint8_t> map_rate_family_{kMapRateUpTo96k};
     std::atomic<bool> rate_blocked_{false};
 

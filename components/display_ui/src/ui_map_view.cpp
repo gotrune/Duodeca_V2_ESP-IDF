@@ -39,6 +39,12 @@ void build_view(const dspmap::HmiProfile &p, UiMapView &v) {
             v.delay_limits[v.delay_count] = it.delay_limit;
             copy_label(v.delay_labels[v.delay_count], it.label);
             ++v.delay_count;
+        } else if (it.group == dspmap::HmiGroup::Volume &&
+                   (it.role_id == dsp::role_id::kVolAnalogL || it.role_id == dsp::role_id::kVolAnalogR) &&
+                   v.vol_count < 2) {
+            v.vol_channels[v.vol_count] = (it.role_id == dsp::role_id::kVolAnalogL) ? 0 : 1;
+            copy_label(v.vol_labels[v.vol_count], it.label);
+            ++v.vol_count;
         }
     }
     // Ordre croissant des rôles (le profil l'est déjà en principe)
@@ -192,6 +198,20 @@ float mv_delay_max_ms(int slot, uint8_t framerate) {
     const uint16_t limit = (slot >= 0 && slot < s_view.delay_count) ? s_view.delay_limits[slot] : 0;
     const float samples = (limit > 0) ? static_cast<float>(limit) : static_cast<float>(dsp::kMaxDelayTicks);
     return std::min(280.0f, samples * 1000.0f / fs);
+}
+
+const char *mv_vol_label(int slot) {
+    if (slot >= 0 && slot < s_view.vol_count) {
+        return s_view.vol_labels[slot];
+    }
+    return "";
+}
+
+uint8_t mv_vol_channel(int slot) {
+    if (slot >= 0 && slot < s_view.vol_count) {
+        return s_view.vol_channels[slot];
+    }
+    return 0xFF;
 }
 
 uint8_t mv_step_source(uint8_t cur_phys, int dir) {

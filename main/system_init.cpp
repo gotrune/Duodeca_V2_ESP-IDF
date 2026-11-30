@@ -151,7 +151,7 @@ esp_err_t system_init(AppContext &ctx) {
         ctx.audio.select_sample_rate(static_cast<audio::SampleRate>(cfg.framerate), true);
         ctx.audio.set_volume_balance(cfg.volume_general_db, cfg.balance_db);
         if (ctx.dsp.is_present()) {
-            const uint8_t mux_idx = (cfg.src == 3) ? 2 : cfg.src;
+            const uint8_t mux_idx = ctx.audio.mux_index_for(cfg.src);  // câblage décrit par la map
             ctx.dsp.set_source_mux(mux_idx);
         }
         hal::GpioCtrl::set_spdif_switch(cfg.src == 3);

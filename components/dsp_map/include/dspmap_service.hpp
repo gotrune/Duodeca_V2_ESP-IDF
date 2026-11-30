@@ -6,6 +6,7 @@
 #include "adau1701.hpp"
 #include "audio_manager.hpp"
 #include "config_manager.hpp"
+#include "ctrl_table.hpp"
 #include "dspmap_format.hpp"
 #include "dspmap_store.hpp"
 #include "esp_err.h"
@@ -25,22 +26,28 @@ enum class MapOrigin : uint8_t {
 /**
  * @brief Service des maps DSP DDMP v1/v2 et des paramètres temps réel.
  *
+ * RÈGLE : l'ESP32 n'est jamais l'auteur d'une map. Il reçoit, valide, stocke et exécute des
+ * maps construites par l'appli, octet pour octet (seul le numéro de séquence du slot flash
+ * est écrit dans l'en-tête). Les réglages faits depuis l'ampli vont en Parameter RAM et en NVS.
+ *
  * - boot : map flash (use_flash) ou map d'usine embarquée ;
- * - transfert d'une map : DSPMAP:BEGIN/DATA/END puis LOAD (RAM) / SAVE (flash) ;
- * - relecture par les applis : DSPMAP:INFO, DSPMAP:READ, DSPPARAM:READ, DSPPARAM:CRC ;
- * - contrôle générique de n'importe quel bloc : DSPPARAM:<addr>,<mots> (Safeload) ;
- * - persistance : DSPPARAM:COMMIT (et commit automatique 3 s après la dernière écriture)
- *   recopie la Parameter RAM courante dans la map active (nouveau slot flash) ;
- * - schéma embarqué : DSPDESIGN:BEGIN/DATA/END remplace l'enregistrement DESIGN
- *   (ou, avec `DSPDESIGN:BEGIN,<len>,<crc>,6`, l'enregistrement HMI) ;
- * - écran de l'ampli : profil IHM de la map active (libellés, rôles présents) et réglages
- *   EQ / délais / source mémorisés PAR MAP (ConfigManager::activate_map_profile).
+ * - transfert : DSPMAP:BEGIN/DATA/END puis LOAD (RAM) / SAVE (flash) / UPDATE (même
+ *   programme : la map remplace la map active sans recharger le DSP, ex. nouveaux libellés,
+ *   nouveau schéma ou nouvelles valeurs initiales enregistrés par l'appli) ;
+ * - relecture : DSPMAP:INFO, DSPMAP:READ, DSPPARAM:READ, DSPPARAM:CRC ;
+ * - réglage temps réel des blocs de l'appli : DSPPARAM:<addr>,<mots> (Parameter RAM seule,
+ *   refusé sur les adresses des rôles et des contrôles, qui appartiennent au firmware) ;
+ * - contrôles génériques (enregistrement CTRL) : CTRL:LIST / GET / SET, page « Modules »
+ *   de l'écran, valeurs mémorisées PAR MAP en NVS ;
+ * - écran : profil IHM de la map active et réglages EQ / délais / source mémorisés par map.
  */
 class DspMapService {
 public:
     static constexpr size_t kChunkMaxBytes = 48;
-    static constexpr int64_t kAutoCommitDelayMs = 3000;
-    static constexpr size_t kMaxDesignBytes = 24576;
+    static constexpr int64_t kCtrlSaveDelayMs = 2000;
+    static constexpr size_t kMaxCtrlProfiles = 6;
+
+    using EventFn = void (*)(const char *line, void *ctx);
 
     DspMapService() = default;
     ~DspMapService();
@@ -59,26 +66,46 @@ public:
     esp_err_t load_at_boot();
 
     /**
-     * @brief Traite une ligne "DSPMAP:", "DSPPARAM:" ou "DSPDESIGN:" et formate la
-     *        réponse ASCII terminée par '\n' dans reply_buf.
+     * @brief Traite une ligne "DSPMAP:" ou "DSPPARAM:" et formate la réponse ASCII terminée
+     *        par '\n' dans reply_buf. "DSPDESIGN:" est refusé (le firmware ne modifie pas les maps).
      */
     esp_err_t handle_command(const char *line, char *reply_buf, size_t reply_buf_sz);
 
     /**
-     * @brief À appeler périodiquement (tâche du répartiteur de commandes) :
-     *        commit automatique des paramètres modifiés. Retourne true si un commit a eu lieu.
+     * @brief Traite une ligne "CTRL:" ; chaque ligne de réponse est passée à `emit`.
+     *        CTRL:LIST -> CTRL:ITEM,<id>,<famille>,<min>,<max>,<pas>,<valeur>,<libellé> ... CTRL:END,<n>
+     *        CTRL:GET,<id> -> CTRL:VAL,<id>,<valeur> ; CTRL:SET,<id>,<valeur> -> CTRL:VAL,<id>,<valeur>
      */
-    bool poll(int64_t now_ms);
+    esp_err_t handle_ctrl(const char *line, EventFn emit, void *emit_ctx);
+
+    /** @brief À appeler périodiquement : sauvegarde différée des contrôles en NVS. */
+    void poll(int64_t now_ms);
+
+    /** @brief Événements spontanés (EVT:CTRL,<id>,<valeur>) diffusés aux applis connectées. */
+    void set_event_callback(EventFn cb, void *ctx) {
+        event_cb_ = cb;
+        event_ctx_ = ctx;
+    }
 
     /** @brief Copie du profil IHM de la map active (appelable depuis la tâche IHM). */
     void hmi_snapshot(HmiProfile &out) const;
     /** @brief Change à chaque nouveau profil IHM (comparaison peu coûteuse par l'IHM). */
     uint32_t hmi_generation() const { return hmi_gen_.load(); }
 
+    // --- Contrôles génériques (appelables depuis la tâche IHM) ---
+    /** @brief Change à chaque nouvelle table de contrôles. */
+    uint32_t ctrl_generation() const { return ctrl_gen_.load(); }
+    uint8_t ctrl_count() const;
+    /** @brief n-ième contrôle et sa valeur courante. */
+    bool ctrl_at(uint8_t index, CtrlItem &out_item, float &out_value) const;
+    bool ctrl_get(uint16_t id, float &out_value) const;
+    /** @brief Règle un contrôle : Parameter RAM (Safeload) + mémorisation NVS. */
+    esp_err_t ctrl_set(uint16_t id, float value);
+
 private:
     /** @brief Recalcule le profil IHM de la map active (buffer DDMP validé ou nullptr). */
     void refresh_hmi(const uint8_t *buf, size_t len);
-    /** @brief Bascule les réglages mémorisés sur ceux de `pending_hmi_`. */
+    /** @brief Bascule les réglages mémorisés sur ceux de `pending_hmi_` / `pending_ctrl_`. */
     void activate_pending_profile();
     /** @brief Source mémorisée absente de la map : première source disponible. */
     void clamp_source_to_pending();
@@ -87,8 +114,25 @@ private:
     static void pre_apply_profile_cb(void *ctx);
     static void seed_from_hmi(cfg::AppConfig &cfg, void *ctx);
 
+    /** @brief Prépare la table de contrôles de la map `buf` (pending_ctrl_). */
+    void stage_ctrl(const uint8_t *buf, size_t len);
+    /**
+     * @brief Installe pending_ctrl_ pour le profil `profile_id`. Valeur conservée si un
+     *        contrôle de même id / adresse / valeur initiale existait (map active si
+     *        `carry_current`, sinon NVS), sinon valeur initiale de la map.
+     */
+    void activate_ctrl(uint32_t profile_id, bool carry_current);
+    /** @brief Écrit tous les contrôles (appelé par AudioManager après EQ/délais, verrou audio tenu). */
+    static void apply_all_controls_cb(void *ctx);
+    void apply_all_controls();
+    void save_ctrl_values_now();
+    /** @brief Table entrée physique -> entrée du sélecteur, d'après les sources de la map. */
+    void update_mux_map(const HmiProfile &p);
+    static uint8_t mux_resolver_cb(uint8_t phys, void *ctx);
+    bool fw_owns_addr(uint16_t addr) const;
+    void emit_event(const char *line);
+
     void free_staging();
-    void free_design_staging();
     void free_ram_map();
     void set_active_builtin();
     void set_active_ddmp(MapOrigin origin, const ddmp::DdmpHeader &hdr, size_t total_len,
@@ -96,14 +140,9 @@ private:
 
     /** @brief Lit `len` octets de la map active (usine embarquée, flash ou RAM). */
     esp_err_t read_active_bytes(size_t offset, uint8_t *out, size_t len) const;
-    /** @brief Copie la map active dans un buffer alloué (taille `extra` octets en plus). */
-    uint8_t *copy_active_map(size_t &out_len, size_t extra = 0) const;
-    /** @brief Recopie la Parameter RAM courante (shadow) dans l'enregistrement params. */
-    void patch_params_from_shadow(uint8_t *buf, size_t len) const;
+    /** @brief Copie la map active dans un buffer alloué. */
+    uint8_t *copy_active_map(size_t &out_len) const;
     uint32_t shadow_crc32() const;
-    /** @brief Persiste un buffer DDMP complet : flash (origine usine/flash) ou RAM. */
-    esp_err_t persist_map(uint8_t *buf, size_t len, bool buf_owned_by_caller, uint32_t &out_seq);
-    esp_err_t commit_params(uint32_t &out_seq);
 
     esp_err_t handle_dspmap(const char *arg, char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_begin(const char *arg, char *reply_buf, size_t reply_buf_sz);
@@ -111,13 +150,12 @@ private:
     esp_err_t handle_end(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_load(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_save(char *reply_buf, size_t reply_buf_sz);
+    esp_err_t handle_update(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_abort(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_default(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_info(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_read(const char *arg, char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_dspparam(const char *arg, char *reply_buf, size_t reply_buf_sz);
-    esp_err_t handle_dspdesign(const char *arg, char *reply_buf, size_t reply_buf_sz);
-    esp_err_t apply_design(char *reply_buf, size_t reply_buf_sz);
 
     static esp_err_t loader_ddmp_cb(void *ctx);
     static esp_err_t loader_builtin_cb(void *ctx);
@@ -127,6 +165,8 @@ private:
     audio::AudioManager *audio_ = nullptr;
     cfg::ConfigManager *config_ = nullptr;
     DspMapStore store_{};
+    EventFn event_cb_ = nullptr;
+    void *event_ctx_ = nullptr;
 
     // Tampon de réception d'une map (alloué dynamiquement, max 32768 o)
     uint8_t *staging_buf_ = nullptr;
@@ -141,18 +181,25 @@ private:
     ddmp::DdmpHeader staging_hdr_{};
     uint16_t staging_records_ = 0;
 
-    // Tampon de réception d'un schéma (DSPDESIGN)
-    uint8_t *design_buf_ = nullptr;
-    size_t design_expected_len_ = 0;
-    uint32_t design_expected_crc_ = 0;
-    size_t design_received_ = 0;
-    uint8_t design_rec_type_ = 5;  // 5 = DESIGN, 6 = HMI
-
     // Profil IHM de la map active (lu par la tâche IHM sous hmi_mutex_) et profil de travail
     HmiProfile hmi_{};
     HmiProfile pending_hmi_{};
     mutable SemaphoreHandle_t hmi_mutex_ = nullptr;
     std::atomic<uint32_t> hmi_gen_{0};
+
+    // Contrôles génériques de la map active (sous ctrl_mutex_) et table de travail
+    CtrlTable ctrl_{};
+    CtrlTable pending_ctrl_{};
+    float ctrl_vals_[kCtrlMaxItems] = {};
+    uint32_t ctrl_profile_id_ = 0;
+    bool ctrl_profile_known_ = false;
+    bool ctrl_dirty_ = false;
+    int64_t ctrl_dirty_since_ms_ = 0;
+    mutable SemaphoreHandle_t ctrl_mutex_ = nullptr;
+    std::atomic<uint32_t> ctrl_gen_{0};
+
+    // Entrée physique (0..3) -> entrée du sélecteur DSP (HmiSource.mux_index de la map)
+    std::atomic<uint8_t> mux_map_[4] = {{0}, {1}, {2}, {2}};
 
     // Map active
     MapOrigin active_origin_ = MapOrigin::Builtin;
@@ -166,10 +213,6 @@ private:
     uint16_t active_version_ = 2;
     ddmp::DdmpMeta active_meta_{};
     bool flash_valid_ = false;
-
-    // Commit automatique des paramètres
-    bool params_dirty_ = false;
-    int64_t params_dirty_since_ms_ = 0;
 };
 
 }  // namespace dsproamp::dspmap
