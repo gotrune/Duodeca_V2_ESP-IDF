@@ -53,7 +53,6 @@ struct AppContext {
 
     QueueHandle_t command_queue = nullptr;
     QueueHandle_t input_queue = nullptr;
-    SemaphoreHandle_t app_state_mutex = nullptr;
 };
 
 }  // namespace dsproamp

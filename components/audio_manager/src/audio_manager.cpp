@@ -280,14 +280,7 @@ esp_err_t AudioManager::select_source(AudioSource source) {
 
     current_source_.store(src_idx);
     if (config_ != nullptr) {
-        SemaphoreHandle_t cfg_mtx = config_->mutex();
-        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            config_->config().src = src_idx;
-            config_->mark_dirty(cfg::SaveMask::Source);
-            if (cfg_mtx != nullptr) {
-                xSemaphoreGive(cfg_mtx);
-            }
-        }
+        config_->update(cfg::SaveMask::Source, [&](cfg::AppConfig &c) { c.src = src_idx; });
     }
 
     ESP_LOGI(kTag, "Source audio selectionnee : %s (%u) -> mux DSP=%u, SPDIF=%d",
@@ -357,14 +350,10 @@ esp_err_t AudioManager::set_mute(bool muted) {
     float vol = -20.0f;
     float bal = 0.0f;
     if (config_ != nullptr) {
-        SemaphoreHandle_t cfg_mtx = config_->mutex();
-        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            vol = config_->config().volume_general_db;
-            bal = config_->config().balance_db;
-            if (cfg_mtx != nullptr) {
-                xSemaphoreGive(cfg_mtx);
-            }
-        }
+        config_->read([&](const cfg::AppConfig &c) {
+            vol = c.volume_general_db;
+            bal = c.balance_db;
+        });
     }
     if (audio_mutex_ != nullptr) {
         xSemaphoreTake(audio_mutex_, portMAX_DELAY);
@@ -392,15 +381,10 @@ esp_err_t AudioManager::set_volume_balance(float vol_db, float bal_db) {
     const esp_err_t err = apply_volume_locked(vol, bal);
 
     if (config_ != nullptr) {
-        SemaphoreHandle_t cfg_mtx = config_->mutex();
-        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            config_->config().volume_general_db = vol;
-            config_->config().balance_db = bal;
-            config_->mark_dirty(cfg::SaveMask::Volume | cfg::SaveMask::Balance);
-            if (cfg_mtx != nullptr) {
-                xSemaphoreGive(cfg_mtx);
-            }
-        }
+        config_->update(cfg::SaveMask::Volume | cfg::SaveMask::Balance, [&](cfg::AppConfig &c) {
+            c.volume_general_db = vol;
+            c.balance_db = bal;
+        });
     }
 
     ESP_LOGI(kTag, "Volume=%.1f dB | Balance=%.1f dB (L=%.1f dB, R=%.1f dB)",
@@ -423,14 +407,7 @@ esp_err_t AudioManager::apply_eq_band(uint8_t band_index, const dsp::EqBandConfi
     }
 
     if (config_ != nullptr) {
-        SemaphoreHandle_t cfg_mtx = config_->mutex();
-        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            config_->config().eq_bands[band_index] = band;
-            config_->mark_dirty(cfg::SaveMask::Eq);
-            if (cfg_mtx != nullptr) {
-                xSemaphoreGive(cfg_mtx);
-            }
-        }
+        config_->update(cfg::SaveMask::Eq, [&](cfg::AppConfig &c) { c.eq_bands[band_index] = band; });
     }
 
     esp_err_t err = ESP_OK;
@@ -467,19 +444,15 @@ esp_err_t AudioManager::set_delay_ms(uint8_t delay_cell, float delay_ms) {
 
     std::array<float, 3> local_delays = {clamped, clamped, clamped};
     if (config_ != nullptr) {
-        SemaphoreHandle_t cfg_mtx = config_->mutex();
-        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        const cfg::SaveMask mask = (delay_cell <= 3) ? cfg::SaveMask::Delay : cfg::SaveMask::None;
+        config_->update(mask, [&](cfg::AppConfig &c) {
             if (delay_cell <= 3) {
-                config_->config().delays_ms[delay_cell - 1] = clamped;
-                config_->mark_dirty(cfg::SaveMask::Delay);
+                c.delays_ms[delay_cell - 1] = clamped;
             }
             for (size_t i = 0; i < 3; ++i) {
-                local_delays[i] = config_->config().delays_ms[i];
+                local_delays[i] = c.delays_ms[i];
             }
-            if (cfg_mtx != nullptr) {
-                xSemaphoreGive(cfg_mtx);
-            }
-        }
+        });
     }
 
     esp_err_t err = ESP_OK;
@@ -512,18 +485,13 @@ esp_err_t AudioManager::set_analog_volume_db(uint8_t channel_mask, float gain_db
         xSemaphoreTake(audio_mutex_, portMAX_DELAY);
     }
     if (config_ != nullptr) {
-        SemaphoreHandle_t cfg_mtx = config_->mutex();
-        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        config_->update(cfg::SaveMask::AnalogVol, [&](cfg::AppConfig &c) {
             for (uint8_t ch = 0; ch < 2; ++ch) {
                 if ((channel_mask & (1U << ch)) != 0) {
-                    config_->config().analog_vol_db[ch] = clamped;
+                    c.analog_vol_db[ch] = clamped;
                 }
             }
-            config_->mark_dirty(cfg::SaveMask::AnalogVol);
-            if (cfg_mtx != nullptr) {
-                xSemaphoreGive(cfg_mtx);
-            }
-        }
+        });
     }
     esp_err_t err = ESP_OK;
     if (dsp_ != nullptr && dsp_->is_present()) {
@@ -561,14 +529,8 @@ bool AudioManager::analog_volume_db(uint8_t channel, float &out_db) const {
         return false;
     }
     if (config_ != nullptr) {
-        SemaphoreHandle_t cfg_mtx = config_->mutex();
         float v = NAN;
-        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            v = config_->config().analog_vol_db[channel];
-            if (cfg_mtx != nullptr) {
-                xSemaphoreGive(cfg_mtx);
-            }
-        }
+        config_->read([&](const cfg::AppConfig &c) { v = c.analog_vol_db[channel]; });
         if (std::isfinite(v)) {
             out_db = v;
             return true;
@@ -602,23 +564,20 @@ esp_err_t AudioManager::apply_all_eq_and_delays_locked() {
     std::array<float, 2> avol_copy = {NAN, NAN};
     float vol_copy = -20.0f;
     float bal_copy = 0.0f;
-    SemaphoreHandle_t cfg_mtx = config_->mutex();
-    if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-        vol_copy = config_->config().volume_general_db;
-        bal_copy = config_->config().balance_db;
+    const bool got = config_->read([&](const cfg::AppConfig &c) {
+        vol_copy = c.volume_general_db;
+        bal_copy = c.balance_db;
         for (size_t i = 0; i < dsp::kNumEqBands; ++i) {
-            eq_copy[i] = config_->config().eq_bands[i];
+            eq_copy[i] = c.eq_bands[i];
         }
         for (size_t i = 0; i < 3; ++i) {
-            delays_copy[i] = config_->config().delays_ms[i];
+            delays_copy[i] = c.delays_ms[i];
         }
         for (size_t i = 0; i < 2; ++i) {
-            avol_copy[i] = config_->config().analog_vol_db[i];
+            avol_copy[i] = c.analog_vol_db[i];
         }
-        if (cfg_mtx != nullptr) {
-            xSemaphoreGive(cfg_mtx);
-        }
-    } else {
+    });
+    if (!got) {
         return ESP_ERR_TIMEOUT;
     }
 
@@ -844,16 +803,8 @@ esp_err_t AudioManager::select_sample_rate_locked(SampleRate rate, bool is_boot)
 
     current_rate_.store(new_idx);
     if (config_ != nullptr) {
-        SemaphoreHandle_t cfg_mtx = config_->mutex();
-        if (cfg_mtx == nullptr || xSemaphoreTake(cfg_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            config_->config().framerate = new_idx;
-            if (!is_boot) {
-                config_->mark_dirty(cfg::SaveMask::Framerate);
-            }
-            if (cfg_mtx != nullptr) {
-                xSemaphoreGive(cfg_mtx);
-            }
-        }
+        config_->update(is_boot ? cfg::SaveMask::None : cfg::SaveMask::Framerate,
+                        [&](cfg::AppConfig &c) { c.framerate = new_idx; });
     }
 
     vTaskDelay(pdMS_TO_TICKS(10));

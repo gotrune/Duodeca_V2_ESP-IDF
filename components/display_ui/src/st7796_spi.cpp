@@ -125,6 +125,104 @@ constexpr uint8_t kFont5x7[95][5] = {
     {0x02, 0x01, 0x02, 0x04, 0x02},  // 0x7E '~'
 };
 
+// Glyphes accentués du français (codes internes 0x80.., produits par utf8_to_ascii).
+// Colonnes de 8 bits, bit 0 = ligne du haut ; minuscules sur les lignes 2..6, accent en 0..1.
+constexpr uint8_t kAccentFirst = 0x80;
+constexpr uint8_t kFontAccents[][5] = {
+    {0x38, 0x54, 0x56, 0x55, 0x18},  // 0x80 'é'
+    {0x38, 0x55, 0x56, 0x54, 0x18},  // 0x81 'è'
+    {0x38, 0x56, 0x55, 0x56, 0x18},  // 0x82 'ê'
+    {0x38, 0x55, 0x54, 0x55, 0x18},  // 0x83 'ë'
+    {0x20, 0x55, 0x56, 0x54, 0x78},  // 0x84 'à'
+    {0x20, 0x56, 0x55, 0x56, 0x78},  // 0x85 'â'
+    {0x38, 0x44, 0xC4, 0x44, 0x20},  // 0x86 'ç'
+    {0x38, 0x46, 0x45, 0x46, 0x38},  // 0x87 'ô'
+    {0x00, 0x46, 0x7D, 0x42, 0x00},  // 0x88 'î'
+    {0x00, 0x45, 0x7C, 0x41, 0x00},  // 0x89 'ï'
+    {0x3C, 0x41, 0x42, 0x20, 0x7C},  // 0x8A 'ù'
+    {0x3C, 0x42, 0x41, 0x22, 0x7C},  // 0x8B 'û'
+    {0x7C, 0x54, 0x56, 0x55, 0x44},  // 0x8C 'É' (petite capitale)
+    {0x7C, 0x55, 0x56, 0x54, 0x44},  // 0x8D 'È' (petite capitale)
+    {0x3E, 0x41, 0xC1, 0x41, 0x22},  // 0x8E 'Ç'
+};
+constexpr uint8_t kAccentCount = sizeof(kFontAccents) / sizeof(kFontAccents[0]);
+
+/** Glyphe 5x7 d'un octet produit par utf8_to_ascii (ASCII imprimable ou code accent 0x80..). */
+inline const uint8_t *glyph_for(uint8_t ch) {
+    if (ch >= kAccentFirst && ch < kAccentFirst + kAccentCount) {
+        return kFontAccents[ch - kAccentFirst];
+    }
+    return kFont5x7[(ch >= 0x20 && ch <= 0x7E) ? (ch - 0x20) : 0];
+}
+
+/**
+ * UTF-8 -> un octet par caractère affiché : ASCII tel quel, accents français vers les codes
+ * 0x80.. de kFontAccents (sinon lettre de base), autres caractères -> espace.
+ */
+size_t utf8_to_ascii(const char *src, char *dst, size_t max_out) {
+    if (src == nullptr || dst == nullptr || max_out == 0) {
+        return 0;
+    }
+    size_t i = 0;
+    size_t o = 0;
+    while (src[i] != '\0' && o + 1 < max_out) {
+        const uint8_t c = static_cast<uint8_t>(src[i]);
+        if (c >= 0x20 && c <= 0x7E) {
+            dst[o++] = static_cast<char>(c);
+            ++i;
+        } else if (c == 0xC3 && src[i + 1] != '\0') {
+            const uint8_t n = static_cast<uint8_t>(src[i + 1]);
+            uint8_t mapped = ' ';
+            switch (n) {
+                case 0xA9: mapped = 0x80; break;  // é
+                case 0xA8: mapped = 0x81; break;  // è
+                case 0xAA: mapped = 0x82; break;  // ê
+                case 0xAB: mapped = 0x83; break;  // ë
+                case 0xA0: mapped = 0x84; break;  // à
+                case 0xA2: mapped = 0x85; break;  // â
+                case 0xA7: mapped = 0x86; break;  // ç
+                case 0xB4: mapped = 0x87; break;  // ô
+                case 0xAE: mapped = 0x88; break;  // î
+                case 0xAF: mapped = 0x89; break;  // ï
+                case 0xB9: mapped = 0x8A; break;  // ù
+                case 0xBB: mapped = 0x8B; break;  // û
+                case 0x89: mapped = 0x8C; break;  // É
+                case 0x88: mapped = 0x8D; break;  // È
+                case 0x87: mapped = 0x8E; break;  // Ç
+                case 0x8A: case 0x8B: mapped = 'E'; break;
+                case 0xA4: mapped = 'a'; break;
+                case 0x80: case 0x82: case 0x84: mapped = 'A'; break;
+                case 0x8E: case 0x8F: mapped = 'I'; break;
+                case 0xB6: mapped = 'o'; break;
+                case 0x94: case 0x96: mapped = 'O'; break;
+                case 0xBC: mapped = 'u'; break;
+                case 0x99: case 0x9B: case 0x9C: mapped = 'U'; break;
+                default: mapped = ' '; break;
+            }
+            dst[o++] = static_cast<char>(mapped);
+            i += 2;
+        } else if ((c & 0xE0U) == 0xC0U && src[i + 1] != '\0') {
+            dst[o++] = ' ';
+            i += 2;
+        } else if ((c & 0xF0U) == 0xE0U && src[i + 1] != '\0' && src[i + 2] != '\0') {
+            dst[o++] = ' ';
+            i += 3;
+        } else if ((c & 0xF8U) == 0xF0U && src[i + 1] != '\0' &&
+                   src[i + 2] != '\0' && src[i + 3] != '\0') {
+            dst[o++] = ' ';
+            i += 4;
+        } else {
+            if (c < 0x20) {
+                dst[o++] = ' ';
+            }
+            ++i;
+        }
+    }
+    dst[o] = '\0';
+    return o;
+}
+// --- fin police ---
+
 inline uint16_t swap_rgb565(uint16_t color) {
     return static_cast<uint16_t>((color >> 8) | (color << 8));
 }
@@ -198,57 +296,6 @@ esp_err_t push_color_repeat_locked(spi_device_handle_t dev, uint16_t *dma_buf,
     return ESP_OK;
 }
 
-size_t utf8_to_ascii(const char *src, char *dst, size_t max_out) {
-    if (src == nullptr || dst == nullptr || max_out == 0) {
-        return 0;
-    }
-    size_t i = 0;
-    size_t o = 0;
-    while (src[i] != '\0' && o + 1 < max_out) {
-        const uint8_t c = static_cast<uint8_t>(src[i]);
-        if (c >= 0x20 && c <= 0x7E) {
-            dst[o++] = static_cast<char>(c);
-            ++i;
-        } else if (c == 0xC3 && src[i + 1] != '\0') {
-            const uint8_t n = static_cast<uint8_t>(src[i + 1]);
-            char mapped = ' ';
-            switch (n) {
-                case 0xA8: case 0xA9: case 0xAA: case 0xAB: mapped = 'e'; break;
-                case 0x88: case 0x89: case 0x8A: case 0x8B: mapped = 'E'; break;
-                case 0xA0: case 0xA2: case 0xA4: mapped = 'a'; break;
-                case 0x80: case 0x82: case 0x84: mapped = 'A'; break;
-                case 0xAE: case 0xAF: mapped = 'i'; break;
-                case 0x8E: case 0x8F: mapped = 'I'; break;
-                case 0xB4: case 0xB6: mapped = 'o'; break;
-                case 0x94: case 0x96: mapped = 'O'; break;
-                case 0xB9: case 0xBB: case 0xBC: mapped = 'u'; break;
-                case 0x99: case 0x9B: case 0x9C: mapped = 'U'; break;
-                case 0xA7: mapped = 'c'; break;
-                case 0x87: mapped = 'C'; break;
-                default: mapped = ' '; break;
-            }
-            dst[o++] = mapped;
-            i += 2;
-        } else if ((c & 0xE0U) == 0xC0U && src[i + 1] != '\0') {
-            dst[o++] = ' ';
-            i += 2;
-        } else if ((c & 0xF0U) == 0xE0U && src[i + 1] != '\0' && src[i + 2] != '\0') {
-            dst[o++] = ' ';
-            i += 3;
-        } else if ((c & 0xF8U) == 0xF0U && src[i + 1] != '\0' &&
-                   src[i + 2] != '\0' && src[i + 3] != '\0') {
-            dst[o++] = ' ';
-            i += 4;
-        } else {
-            if (c < 0x20) {
-                dst[o++] = ' ';
-            }
-            ++i;
-        }
-    }
-    dst[o] = '\0';
-    return o;
-}
 }  // namespace
 
 St7796Spi::~St7796Spi() {
@@ -1119,10 +1166,7 @@ void St7796Spi::draw_text(const char *str, int16_t x, int16_t y, uint8_t size,
             }
             const int16_t batch_w = static_cast<int16_t>(batch_n * static_cast<size_t>(cell_w));
             for (size_t c = 0; c < batch_n; ++c) {
-                const uint8_t ch = static_cast<uint8_t>(clean[idx + c]);
-                const uint8_t glyph_idx =
-                    (ch >= 0x20 && ch <= 0x7E) ? static_cast<uint8_t>(ch - 0x20) : 0U;
-                const uint8_t *glyph = kFont5x7[glyph_idx];
+                const uint8_t *glyph = glyph_for(static_cast<uint8_t>(clean[idx + c]));
                 const int16_t base_col = static_cast<int16_t>(c * static_cast<size_t>(cell_w));
                 for (int16_t row = 0; row < 8; ++row) {
                     for (int16_t sy = 0; sy < size; ++sy) {
@@ -1149,10 +1193,7 @@ void St7796Spi::draw_text(const char *str, int16_t x, int16_t y, uint8_t size,
             }
             idx += batch_n;
         } else {
-            const uint8_t ch = static_cast<uint8_t>(clean[idx]);
-            const uint8_t glyph_idx =
-                (ch >= 0x20 && ch <= 0x7E) ? static_cast<uint8_t>(ch - 0x20) : 0U;
-            const uint8_t *glyph = kFont5x7[glyph_idx];
+            const uint8_t *glyph = glyph_for(static_cast<uint8_t>(clean[idx]));
             for (int16_t col = 0; col < 6; ++col) {
                 const uint8_t line = (col < 5) ? glyph[col] : 0U;
                 for (int16_t row = 0; row < 8; ++row) {

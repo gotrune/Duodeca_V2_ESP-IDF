@@ -201,10 +201,10 @@ void page_main_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const Ui
             } else if (artist[0] != '\0') {
                 std::snprintf(bt_text, sizeof(bt_text), "%s", artist);
             } else {
-                std::snprintf(bt_text, sizeof(bt_text), "Connecte");
+                std::snprintf(bt_text, sizeof(bt_text), "Connecté");
             }
         } else {
-            std::snprintf(bt_text, sizeof(bt_text), "Deconnecte");
+            std::snprintf(bt_text, sizeof(bt_text), "Déconnecté");
         }
     }
 
@@ -363,8 +363,8 @@ void eq_adjust(UiState &s, const UiServices &svc, int dir) {
 void page_eq_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     tft.fill_screen(theme.bg_deep);
     draw_tab_bar(tft, theme, PageId::Eq, svc);
-    draw_flat_button(tft, theme, kEqMinus, "-", theme.accent_secondary);
-    draw_flat_button(tft, theme, kEqPlus, "+", theme.accent_secondary);
+    draw_step_button(tft, theme, kEqMinus, "-");
+    draw_step_button(tft, theme, kEqPlus, "+");
     s.eq_last_idx = 255;
     page_eq_update(tft, theme, s, svc);
 }
@@ -462,7 +462,7 @@ bool page_eq_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
         char buf[12];  // 2e toucher : saisie au clavier (type suivant pour « Type »)
         if (i == 0) {
             std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(band.freq));
-            open_numeric_keypad(s, "Frequence", KeypadTarget::EqFreq, idx, buf, 5, false, false, PageId::Eq);
+            open_numeric_keypad(s, "Fréquence", KeypadTarget::EqFreq, idx, buf, 5, false, false, PageId::Eq);
         } else if (i == 1) {
             std::snprintf(buf, sizeof(buf), "%.1f", static_cast<double>(band.boost));
             open_numeric_keypad(s, "Gain", KeypadTarget::EqGain, idx, buf, 5, true, true, PageId::Eq);

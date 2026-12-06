@@ -226,6 +226,8 @@ esp_err_t Tas5760mAmp::set_sleep(bool) { return ESP_OK; }
 namespace dsproamp::cfg {
 ConfigManager::~ConfigManager() {}
 void ConfigManager::mark_dirty(SaveMask) {}
+bool ConfigManager::lock(uint32_t, const char *) const { return true; }
+void ConfigManager::unlock() const {}
 esp_err_t ConfigManager::activate_map_profile(uint32_t profile_id, uint32_t, MapSeedFn seed, void *seed_ctx,
                                               bool *out_changed) {
     const bool changed = profile_id != map_profile_id_;

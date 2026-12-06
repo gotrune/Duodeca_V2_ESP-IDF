@@ -81,6 +81,24 @@ public:
     const BtMetadata &metadata_storage() const { return metadata_; }
     bool is_initialized() const { return initialized_; }
 
+    /**
+     * @brief Fenêtre d'appairage : un nouvel appareil ne peut s'appairer (A2DP, SPP, BLE) que
+     *        pendant `seconds` secondes. Ouverte automatiquement au démarrage (kBootPairingSeconds)
+     *        et depuis l'écran ; jamais par une commande à distance.
+     */
+    static constexpr uint32_t kBootPairingSeconds = 120;
+
+    /**
+     * @brief Nombre de commandes reçues sur le canal (protocol::CommandChannel en entier) puis
+     *        perdues parce que la file de commandes était pleine, remis à zéro par l'appel.
+     *        Le répartiteur répond alors une erreur au client pour qu'il renvoie ses commandes.
+     */
+    static uint32_t take_dropped_commands(uint8_t channel);
+    void open_pairing_window(uint32_t seconds = kBootPairingSeconds);
+    void close_pairing_window();
+    bool is_pairing_open() const;
+    uint32_t pairing_seconds_left() const;
+
 private:
     RingbufHandle_t audio_ringbuf_ = nullptr;
     QueueHandle_t command_queue_ = nullptr;

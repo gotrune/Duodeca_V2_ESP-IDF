@@ -37,6 +37,31 @@ bool is_eq_band_finite(const dsp::EqBandConfig &b) {
 bool has_flag(uint32_t mask, SaveMask flag) {
     return (mask & static_cast<uint32_t>(flag)) != 0;
 }
+
+/**
+ * @brief Migrations du schéma NVS : chaque étape fait passer les clés de la version N à N+1 SANS
+ *        perdre les réglages de l'utilisateur.
+ *
+ * RÈGLE : avant d'incrémenter kCurrentSchemaVersion, ajouter ici le `case` de l'ancienne version
+ * (renommer / convertir les clés concernées). Une version sans migration connue est refusée
+ * (ESP_ERR_NOT_SUPPORTED) : l'appelant retombe alors sur les valeurs usine.
+ */
+esp_err_t migrate_nvs_schema(nvs_handle_t handle, uint8_t from_version) {
+    for (uint8_t v = from_version; v < kCurrentSchemaVersion; ++v) {
+        switch (v) {
+            // case 1: { /* v1 -> v2 : ex. nvs_get_blob("ancienne_cle") -> nvs_set_blob("nouvelle_cle") */ break; }
+            default:
+                ESP_LOGE(kTag, "Aucune migration NVS connue de la version %u vers %u",
+                         static_cast<unsigned>(v), static_cast<unsigned>(v + 1));
+                return ESP_ERR_NOT_SUPPORTED;
+        }
+    }
+    esp_err_t err = nvs_set_u8(handle, nvs_keys::kSchemaVersion, kCurrentSchemaVersion);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    return err;
+}
 }  // namespace
 
 ConfigManager::~ConfigManager() {
@@ -44,6 +69,24 @@ ConfigManager::~ConfigManager() {
     if (state_mutex_ != nullptr) {
         vSemaphoreDelete(state_mutex_);
         state_mutex_ = nullptr;
+    }
+}
+
+bool ConfigManager::lock(uint32_t timeout_ms, const char *what) const {
+    if (state_mutex_ == nullptr) {
+        return true;  // avant init_nvs() : une seule tâche
+    }
+    if (xSemaphoreTake(state_mutex_, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) {
+        return true;
+    }
+    ESP_LOGE(kTag, "Verrou de configuration non obtenu en %lu ms (%s) : operation abandonnee",
+             static_cast<unsigned long>(timeout_ms), what);
+    return false;
+}
+
+void ConfigManager::unlock() const {
+    if (state_mutex_ != nullptr) {
+        xSemaphoreGive(state_mutex_);
     }
 }
 
@@ -169,8 +212,40 @@ esp_err_t ConfigManager::load_all() {
 
     uint8_t ver = 0;
     const esp_err_t ver_err = nvs_get_u8(handle, nvs_keys::kSchemaVersion, &ver);
-    if (ver_err != ESP_OK || ver != kCurrentSchemaVersion) {
+    bool reset_to_factory = (ver_err != ESP_OK || ver == 0);
+    bool handle_open = true;
+    if (!reset_to_factory && ver < kCurrentSchemaVersion) {
+        // Ancienne version : migration des clés, réglages de l'utilisateur conservés
         nvs_close(handle);
+        handle_open = false;
+        nvs_handle_t rw = 0;
+        esp_err_t merr = nvs_open(kNvsNamespace, NVS_READWRITE, &rw);
+        if (merr == ESP_OK) {
+            merr = migrate_nvs_schema(rw, ver);
+            nvs_close(rw);
+        }
+        if (merr == ESP_OK) {
+            ESP_LOGI(kTag, "Schema NVS migre de la version %u a %u", static_cast<unsigned>(ver),
+                     static_cast<unsigned>(kCurrentSchemaVersion));
+            err = nvs_open(kNvsNamespace, NVS_READONLY, &handle);
+            if (err != ESP_OK) {
+                return err;
+            }
+            handle_open = true;
+        } else {
+            ESP_LOGE(kTag, "Migration NVS %u -> %u impossible (%s)", static_cast<unsigned>(ver),
+                     static_cast<unsigned>(kCurrentSchemaVersion), esp_err_to_name(merr));
+            reset_to_factory = true;
+        }
+    } else if (!reset_to_factory && ver > kCurrentSchemaVersion) {
+        // Firmware plus ancien que les réglages : les clés connues sont lues, les autres ignorées
+        ESP_LOGW(kTag, "Schema NVS %u plus recent que ce firmware (%u) : lecture des cles connues",
+                 static_cast<unsigned>(ver), static_cast<unsigned>(kCurrentSchemaVersion));
+    }
+    if (reset_to_factory) {
+        if (handle_open) {
+            nvs_close(handle);
+        }
         first_boot_applied_ = true;
         err = save_all_now();
         ESP_LOGI(kTag, "Premier demarrage NVS (schema=%u) : valeurs usine persistees",

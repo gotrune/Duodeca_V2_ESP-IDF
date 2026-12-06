@@ -4,6 +4,7 @@ idf_component_register(
         "src/bt_avrcp.cpp"
         "src/ble_gatts_nus.cpp"
         "src/bt_spp.cpp"
+        "src/bt_pairing.cpp"
     INCLUDE_DIRS
         "include"
     REQUIRES
@@ -13,4 +14,5 @@ idf_component_register(
         freertos
         esp_ringbuf
         bt
+        esp_timer
 )

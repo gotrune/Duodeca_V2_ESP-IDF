@@ -273,6 +273,25 @@ void CommandDispatcher::report_line_too_long(CommandChannel channel) {
     out.flush();
 }
 
+void CommandDispatcher::report_dropped_commands() {
+    if (services_.bt == nullptr) {
+        return;
+    }
+    for (const CommandChannel ch : {CommandChannel::BleNus, CommandChannel::BtSpp}) {
+        const uint32_t n = bt::BtSubsystem::take_dropped_commands(static_cast<uint8_t>(ch));
+        if (n == 0) {
+            continue;
+        }
+        taskENTER_CRITICAL(&stats_lock_);
+        stats_.errors += n;
+        taskEXIT_CRITICAL(&stats_lock_);
+        ReplyWriter out(ch, services_.bt);
+        out.printf_line("ERR: Ampli occupe - %lu commande(s) ignoree(s), a renvoyer\n",
+                        static_cast<unsigned long>(n));
+        out.flush();
+    }
+}
+
 void CommandDispatcher::handle_message(const CommandMessage &msg) {
     if (msg.line_too_long) {
         report_line_too_long(msg.source_channel);
@@ -290,6 +309,7 @@ void CommandDispatcher::task_loop() {
                 handle_message(msg);
             }
         }
+        report_dropped_commands();
         poll_uart_rx();
         drain_events();
         // Sauvegarde différée en NVS des contrôles réglés (la map n'est jamais modifiée)
@@ -500,16 +520,10 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
 
         bool changed = false;
         if (services_.config != nullptr) {
-            SemaphoreHandle_t mtx = services_.config->mutex();
-            if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                auto &cfg = services_.config->config();
-                changed = (std::strcmp(cfg.bt_name, cmd.text_arg) != 0);
-                std::snprintf(cfg.bt_name, sizeof(cfg.bt_name), "%.50s", cmd.text_arg);
-                services_.config->mark_dirty(cfg::SaveMask::BtName);
-                if (mtx != nullptr) {
-                    xSemaphoreGive(mtx);
-                }
-            }
+            services_.config->update(cfg::SaveMask::BtName, [&](cfg::AppConfig &c) {
+                changed = (std::strcmp(c.bt_name, cmd.text_arg) != 0);
+                std::snprintf(c.bt_name, sizeof(c.bt_name), "%.50s", cmd.text_arg);
+            });
         }
 
         out.printf_line("Nom Bluetooth modifie: %.50s\n", cmd.text_arg);
@@ -553,14 +567,10 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
             float cur_vol = -20.0f;
             float cur_bal = 0.0f;
             if (services_.config != nullptr) {
-                SemaphoreHandle_t mtx = services_.config->mutex();
-                if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                    cur_vol = services_.config->config().volume_general_db;
-                    cur_bal = services_.config->config().balance_db;
-                    if (mtx != nullptr) {
-                        xSemaphoreGive(mtx);
-                    }
-                }
+                services_.config->read([&](const cfg::AppConfig &c) {
+                    cur_vol = c.volume_general_db;
+                    cur_bal = c.balance_db;
+                });
             }
 
             if (cmd.module == 1) {
@@ -642,13 +652,7 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
             }
 
             dsp::EqBandConfig band{};
-            SemaphoreHandle_t mtx = services_.config->mutex();
-            if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                band = services_.config->config().eq_bands[cmd.module];
-                if (mtx != nullptr) {
-                    xSemaphoreGive(mtx);
-                }
-            } else {
+            if (!services_.config->read([&](const cfg::AppConfig &c) { band = c.eq_bands[cmd.module]; })) {
                 return ESP_ERR_TIMEOUT;
             }
 
@@ -703,16 +707,8 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
             }
 
             char old_bt[52] = {};
-            {
-                SemaphoreHandle_t mtx = services_.config->mutex();
-                if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                    std::snprintf(old_bt, sizeof(old_bt), "%.50s",
-                                  services_.config->config().bt_name);
-                    if (mtx != nullptr) {
-                        xSemaphoreGive(mtx);
-                    }
-                }
-            }
+            services_.config->read(
+                [&](const cfg::AppConfig &c) { std::snprintf(old_bt, sizeof(old_bt), "%.50s", c.bt_name); });
 
             esp_err_t err = services_.config->factory_reset();
             if (err != ESP_OK) {
@@ -721,15 +717,7 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
             }
 
             cfg::AppConfig def_cfg{};
-            {
-                SemaphoreHandle_t mtx = services_.config->mutex();
-                if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                    def_cfg = services_.config->config();
-                    if (mtx != nullptr) {
-                        xSemaphoreGive(mtx);
-                    }
-                }
-            }
+            services_.config->snapshot(def_cfg);
 
             if (services_.amps != nullptr) {
                 services_.amps->apply_config(def_cfg.amp_regs);
@@ -744,13 +732,9 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
             if (services_.amps != nullptr) {
                 uint8_t cached[2][amp::kRegCount]{};
                 services_.amps->get_cached_registers(cached);
-                SemaphoreHandle_t mtx = services_.config->mutex();
-                if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                    std::memcpy(services_.config->config().amp_regs, cached, sizeof(cached));
-                    if (mtx != nullptr) {
-                        xSemaphoreGive(mtx);
-                    }
-                }
+                services_.config->update(cfg::SaveMask::None, [&](cfg::AppConfig &c) {
+                    std::memcpy(c.amp_regs, cached, sizeof(cached));
+                });
             }
             services_.config->save_all_now();
 
@@ -919,16 +903,8 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
                 return ESP_ERR_INVALID_STATE;
             }
             cfg::AppConfig snap{};
-            {
-                SemaphoreHandle_t mtx = services_.config->mutex();
-                if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                    snap = services_.config->config();
-                    if (mtx != nullptr) {
-                        xSemaphoreGive(mtx);
-                    }
-                } else {
-                    return ESP_ERR_TIMEOUT;
-                }
+            if (!services_.config->snapshot(snap)) {
+                return ESP_ERR_TIMEOUT;
             }
 
             for (int i = 0; i < static_cast<int>(dsp::kNumEqBands); ++i) {
@@ -1061,16 +1037,11 @@ esp_err_t CommandDispatcher::dispatch(CommandChannel channel, const ParsedComman
             }
             char bt_name[52] = CONFIG_DSPROAMP_BT_DEFAULT_NAME;
             if (services_.config != nullptr) {
-                SemaphoreHandle_t mtx = services_.config->mutex();
-                if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(30)) == pdTRUE) {
-                    const auto &cfg = services_.config->config();
-                    if (cfg.bt_name[0] != '\0') {
-                        std::snprintf(bt_name, sizeof(bt_name), "%.50s", cfg.bt_name);
+                services_.config->read([&](const cfg::AppConfig &c) {
+                    if (c.bt_name[0] != '\0') {
+                        std::snprintf(bt_name, sizeof(bt_name), "%.50s", c.bt_name);
                     }
-                    if (mtx != nullptr) {
-                        xSemaphoreGive(mtx);
-                    }
-                }
+                });
             }
             bt::BtMetadata meta{};
             bool a2dp = false;
@@ -1141,14 +1112,8 @@ void CommandDispatcher::persist_amp_registers() {
     for (auto &chip : cached) {
         chip[static_cast<size_t>(amp::Register::VolumeCtrlCfg)] &= static_cast<uint8_t>(~0x03U);
     }
-    SemaphoreHandle_t mtx = services_.config->mutex();
-    if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-        std::memcpy(services_.config->config().amp_regs, cached, sizeof(cached));
-        services_.config->mark_dirty(cfg::SaveMask::AmpRegs);
-        if (mtx != nullptr) {
-            xSemaphoreGive(mtx);
-        }
-    }
+    services_.config->update(cfg::SaveMask::AmpRegs,
+                             [&](cfg::AppConfig &c) { std::memcpy(c.amp_regs, cached, sizeof(cached)); });
 }
 
 namespace {

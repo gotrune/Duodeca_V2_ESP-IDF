@@ -202,6 +202,7 @@ struct UiState {
     char btinfo_last_artist[64] = "";
     char btinfo_last_title[64] = "";
     char btinfo_last_album[64] = "";
+    uint32_t btinfo_last_pair_s = 0xFFFFFFFFu;  // secondes restantes de la fenêtre d'appairage
 
     // Page General
     bool gen_last_boot0 = false;

@@ -52,6 +52,16 @@ std::atomic<uint32_t> s_i2s_write_errors{0};
 
 SemaphoreHandle_t s_i2s_ctrl_mutex = nullptr;
 
+// Commandes perdues (file pleine) par canal : signalées au client par le répartiteur
+std::atomic<uint32_t> s_dropped_cmds[3] = {{0}, {0}, {0}};
+
+void count_dropped(protocol::CommandChannel channel) {
+    const size_t i = static_cast<size_t>(channel);
+    if (i < 3) {
+        s_dropped_cmds[i].fetch_add(1);
+    }
+}
+
 void update_peak_bytes(size_t used_bytes) {
     const uint32_t u = static_cast<uint32_t>(used_bytes);
     uint32_t cur = s_ringbuf_peak_bytes.load(std::memory_order_relaxed);
@@ -136,16 +146,26 @@ void bt_gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) {
             }
             break;
 
-        case ESP_BT_GAP_CFM_REQ_EVT:
-            ESP_LOGI(kTag, "Confirmation SSP auto-acceptee (code=%06lu)",
-                     static_cast<unsigned long>(param->cfm_req.num_val));
-            esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);
+        case ESP_BT_GAP_CFM_REQ_EVT: {
+            // Nouvel appairage : accepté seulement pendant la fenêtre d'appairage
+            const bool accept = detail::pairing_is_open();
+            ESP_LOGI(kTag, "Confirmation SSP (code=%06lu) %s",
+                     static_cast<unsigned long>(param->cfm_req.num_val),
+                     accept ? "acceptee (fenetre d'appairage)" : "REFUSEE (fenetre d'appairage fermee)");
+            esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, accept);
             break;
+        }
 
         case ESP_BT_GAP_PIN_REQ_EVT: {
-            esp_bt_pin_code_t pin_code = {'0', '0', '0', '0'};
-            esp_bt_gap_pin_reply(param->pin_req.bda, true, 4, pin_code);
-            ESP_LOGI(kTag, "Requete PIN Legacy -> reponse '0000'");
+            if (detail::pairing_is_open()) {
+                esp_bt_pin_code_t pin_code = {'0', '0', '0', '0'};
+                esp_bt_gap_pin_reply(param->pin_req.bda, true, 4, pin_code);
+                ESP_LOGI(kTag, "Requete PIN Legacy -> '0000' (fenetre d'appairage)");
+            } else {
+                esp_bt_pin_code_t none = {};
+                esp_bt_gap_pin_reply(param->pin_req.bda, false, 0, none);
+                ESP_LOGW(kTag, "Requete PIN Legacy REFUSEE (fenetre d'appairage fermee)");
+            }
             break;
         }
 
@@ -423,8 +443,8 @@ void enqueue_line_too_long(protocol::CommandChannel channel) {
     protocol::CommandMessage msg{};
     msg.source_channel = channel;
     msg.line_too_long = true;
-    if (xQueueSend(s_active->command_queue(), &msg, 0) != pdTRUE) {
-        ESP_LOGW(kTag, "File de commandes pleine : erreur 'ligne trop longue' non signalee");
+    if (xQueueSend(s_active->command_queue(), &msg, pdMS_TO_TICKS(20)) != pdTRUE) {
+        count_dropped(channel);
     }
 }
 
@@ -460,8 +480,11 @@ void enqueue_command(protocol::CommandChannel channel, const char *data, size_t 
         std::memcpy(msg.payload, start, copy_len);
         msg.payload[copy_len] = '\0';
 
-        if (xQueueSend(q, &msg, 0) != pdTRUE) {
-            ESP_LOGW(kTag, "File de commandes pleine : message '%s' ignore", msg.payload);
+        // Petite attente : absorbe une rafale sans bloquer la pile Bluetooth
+        if (xQueueSend(q, &msg, pdMS_TO_TICKS(20)) != pdTRUE) {
+            count_dropped(channel);
+            ESP_LOGW(kTag, "File de commandes pleine : message '%s' ignore (erreur renvoyee au client)",
+                     msg.payload);
         }
     };
 
@@ -701,7 +724,8 @@ esp_err_t BtSubsystem::init(const char *device_name, QueueHandle_t command_queue
     cod.minor = 0x05;  // Loudspeaker
     cod.service = ESP_BT_COD_SRVC_RENDERING | ESP_BT_COD_SRVC_AUDIO;
     esp_bt_gap_set_cod(cod, ESP_BT_SET_COD_ALL);
-    esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+    // Découvrable seulement pendant la fenêtre d'appairage (ouverte au démarrage)
+    detail::pairing_open(kBootPairingSeconds);
 
     // BLE GATT Server Nordic UART Service
     err = detail::ble_nus_init(device_name_);
@@ -801,6 +825,30 @@ esp_err_t BtSubsystem::deinit() {
     detail::set_active_instance(nullptr);
     initialized_ = false;
     return ESP_OK;
+}
+
+uint32_t BtSubsystem::take_dropped_commands(uint8_t channel) {
+    return (channel < 3) ? s_dropped_cmds[channel].exchange(0) : 0U;
+}
+
+void BtSubsystem::open_pairing_window(uint32_t seconds) {
+    if (initialized_) {
+        detail::pairing_open(seconds);
+    }
+}
+
+void BtSubsystem::close_pairing_window() {
+    if (initialized_) {
+        detail::pairing_close();
+    }
+}
+
+bool BtSubsystem::is_pairing_open() const {
+    return detail::pairing_is_open();
+}
+
+uint32_t BtSubsystem::pairing_seconds_left() const {
+    return detail::pairing_seconds_left();
 }
 
 esp_err_t BtSubsystem::restart_with_name(const char *new_name) {

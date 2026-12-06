@@ -176,6 +176,17 @@ void draw_flat_button(St7796Spi &tft, const UiTheme &theme, const Rect &r, const
     tft.draw_text(label, r.center_x(), r.center_y(), 2, kColorBlack, color, TextDatum::MiddleCenter);
 }
 
+void draw_step_button(St7796Spi &tft, const UiTheme &theme, const Rect &r, const char *label) {
+    // Contour seulement : la valeur réglée reste l'élément le plus visible de la ligne
+    const int16_t radius = std::min<int16_t>(12, std::min(r.w, r.h) / 2);
+    tft.fill_round_rect(r.x, r.y, r.w, r.h, radius, theme.bg_elevated);
+    tft.draw_round_rect(r.x, r.y, r.w, r.h, radius, theme.accent_secondary);
+    tft.draw_round_rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, radius > 1 ? radius - 1 : radius,
+                        theme.accent_secondary);
+    tft.draw_text(label, r.center_x(), r.center_y(), 2, theme.accent_secondary, theme.bg_elevated,
+                  TextDatum::MiddleCenter);
+}
+
 void draw_sub_header(St7796Spi &tft, const UiTheme &theme, const char *title) {
     draw_flat_button(tft, theme, kRectSubBack, "<", theme.accent_primary);
     tft.draw_text(title, St7796Spi::kWidth / 2, 27, 3, theme.text_primary, theme.bg_deep,
@@ -251,8 +262,8 @@ void draw_slider_row(St7796Spi &tft, const UiTheme &theme, const Rect &r, const 
         tft.draw_round_rect(r.x, r.y, r.w, r.h, 10, selected ? theme.accent_primary : theme.border);
         tft.draw_text(label, r.x + 12, r.y + 7, 2, selected ? theme.accent_primary : theme.text_secondary,
                       theme.bg_surface, TextDatum::TopLeft);
-        draw_flat_button(tft, theme, row_minus(r), "-", theme.accent_secondary);
-        draw_flat_button(tft, theme, row_plus(r), "+", theme.accent_secondary);
+        draw_step_button(tft, theme, row_minus(r), "-");
+        draw_step_button(tft, theme, row_plus(r), "+");
     }
     char padded[16];
     std::snprintf(padded, sizeof(padded), "%9.9s", value);  // largeur fixe : efface l'ancienne valeur

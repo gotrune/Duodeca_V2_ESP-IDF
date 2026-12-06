@@ -36,6 +36,8 @@ void draw_focus_ring(St7796Spi &tft, const UiTheme &theme, const Rect &r, bool o
 void draw_flat_button(St7796Spi &tft, const UiTheme &theme, const Rect &r, const char *label,
                       uint16_t color);
 /** @brief Titre de sous-page (Système) avec bouton retour. */
+/** Bouton de pas +/- dessiné en contour (couleur d'accent secondaire). */
+void draw_step_button(St7796Spi &tft, const UiTheme &theme, const Rect &r, const char *label);
 void draw_sub_header(St7796Spi &tft, const UiTheme &theme, const char *title);
 /** @brief Carte : petit libellé en haut, valeur centrée. */
 void draw_param_card(St7796Spi &tft, const UiTheme &theme, const Rect &r, const char *label,

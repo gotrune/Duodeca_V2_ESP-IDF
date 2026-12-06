@@ -126,6 +126,8 @@ private:
     static void task_entry(void *arg);
     void task_loop();
     void handle_message(const CommandMessage &msg);
+    /** File pleine côté Bluetooth : répond "ERR: Ampli occupe" au client concerné. */
+    void report_dropped_commands();
     void init_uart_console();
     void poll_uart_rx();
     void drain_events();

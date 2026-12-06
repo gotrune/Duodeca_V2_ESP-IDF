@@ -1,8 +1,10 @@
 # Table de partitionnement Flash 4 Mo — DUODECA / DSPROAMP (ESP-IDF)
-# Remplace l'ancien SPIFFS par un NVS dédié, deux partitions OTA et dspmap (64 Ko).
+# Sans OTA (décision du 2026-12-06) : une application « factory », un coredump pour analyser
+# les plantages, et la partition des maps DSP. NVS (0x9000) et dspmap (0x3f0000) gardent les
+# adresses de l'ancienne table : un flash USB complet conserve réglages et maps enregistrées.
+# 0xe000..0x10000 (ancien otadata) : inutilisé.
 # Name,   Type, SubType,  Offset,   Size,     Flags
 nvs,      data, nvs,      0x9000,   0x5000,
-otadata,  data, ota,      0xe000,   0x2000,
-ota_0,    app,  ota_0,    0x10000,  0x1f0000,
-ota_1,    app,  ota_1,    0x200000, 0x1f0000,
+factory,  app,  factory,  0x10000,  0x3d0000,
+coredump, data, coredump, 0x3e0000, 0x10000,
 dspmap,   data, 0x40,     0x3f0000, 0x10000,

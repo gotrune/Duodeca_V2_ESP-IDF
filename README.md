@@ -49,37 +49,29 @@ idf.py -p COM6 flash monitor
 
 ---
 
-## Migration v1.2.0 : Table de partitionnement (`dspmap`) & Flash USB complet unique
+## Table de partitionnement (sans OTA, depuis 2026-12-06)
 
-### Partition `dspmap` (remplacement du coredump flash)
-
-Dans [`partitions.csv`](partitions.csv) (Flash 4 Mo), la partition `coredump` a été remplacée par la partition dédiée aux maps DSP :
+[`partitions.csv`](partitions.csv) (Flash 4 Mo) : une application `factory`, un coredump et la partition des maps DSP. L'OTA a été supprimée (aucun code OTA n'existait) ; le firmware se met à jour par USB.
 
 ```csv
 # Name,   Type, SubType,  Offset,   Size,     Flags
 nvs,      data, nvs,      0x9000,   0x5000,
-otadata,  data, ota,      0xe000,   0x2000,
-ota_0,    app,  ota_0,    0x10000,  0x1f0000,
-ota_1,    app,  ota_1,    0x200000, 0x1f0000,
+factory,  app,  factory,  0x10000,  0x3d0000,
+coredump, data, coredump, 0x3e0000, 0x10000,
 dspmap,   data, 0x40,     0x3f0000, 0x10000,
 ```
 
-- **Adresse & taille** : `0x3f0000`, `0x10000` (**64 Ko**), type `data`, sous-type `0x40`.
-- **Désactivation du coredump en flash** : `CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y` et `# CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH is not set` sont configurés dans `sdkconfig.defaults`, `sdkconfig`, `sdkconfig.esp32dev_tft` et `sdkconfig.esp32dev_lcd2x16` afin qu'aucune écriture coredump n'écrase la zone `0x3f0000`.
-- **Gestion double-slot A/B (`DspMapStore`)** :
+- **NVS (`0x9000`) et `dspmap` (`0x3f0000`) gardent les adresses de l'ancienne table** : le passage à cette table (flash USB complet : bootloader + table + application) conserve les réglages et les maps enregistrées. Faire tout de même une sauvegarde avant (`esptool read_flash 0 0x400000`).
+- **Coredump en flash** (64 Ko, format ELF) : après un plantage, `espcoredump.py info_corefile -c <dump> <firmware.elf>` (ou `idf.py coredump-info`) donne la pile de chaque tâche.
+- **`dspmap`** : `0x3f0000`, `0x10000` (**64 Ko**), type `data`, sous-type `0x40`, double slot A/B (`DspMapStore`) :
   - **Slot A** : offset `0x0000` (32 Ko) — **Slot B** : offset `0x8000` (32 Ko).
   - Taille maximale d'une map `DDMP v2` : **32 768 octets** (en-tête 64 octets + payload, double CRC-32 en-tête et payload).
   - Chaque `DSPMAP:SAVE` écrit dans le slot inactif avec un numéro de séquence `seq` incrémenté, efface les 32 Ko cibles, écrit, relit et revérifie les CRC-32, puis positionne `use_flash = 1` dans le namespace NVS `dspmap`.
-  - Au démarrage (`DspMapService::load_at_boot()`), si `use_flash == 1` et qu'un slot valide est trouvé, la map flash est chargée dans l'ADAU1701 ; sinon (flash vierge, corruption ou `use_flash == 0`), le firmware bascule automatiquement sur la map d'usine intégrée (`adau1701_firmware_data.cpp`).
+  - Au démarrage (`DspMapService::load_at_boot()`), si `use_flash == 1` et qu'un slot valide est trouvé, la map flash est chargée dans l'ADAU1701 ; sinon (flash vierge, corruption ou `use_flash == 0`), le firmware bascule automatiquement sur la map d'usine intégrée.
 
-### Flash USB complet unique obligatoire lors du passage en v1.2.0
+## Sécurité Bluetooth : fenêtre d'appairage
 
-> [!IMPORTANT]
-> Une mise à jour **OTA** ne met à jour que les partitions applicatives (`ota_0` / `ota_1`) et **ne modifie pas la table de partitionnement**.
-> Un **flash USB complet unique** (table de partitions + bootloader + `otadata` + firmware **v1.2.0**) est donc **obligatoire** une première fois pour installer la partition `dspmap` à `0x3f0000` et le firmware v1.2.0 :
-> - Sous ESP-IDF : `idf.py -p COMx flash` (ou via PlatformIO : `pio run -e esp32dev_tft -t upload` / `-e esp32dev_lcd2x16 -t upload`).
-> - Sans ce flash USB complet initial, `DspMapStore::init()` ne trouvera pas la partition `dspmap` (`DSPMAP:SAVE` renverra `DSPMAP:ERR,SAVE,NO_PART`).
-> - Une fois la v1.2.0 installée par USB, les maps DSP sont téléversées sans passage en mode boot via `DSPMAP:` (USB ou Bluetooth) et les futures mises à jour applicatives pourront de nouveau utiliser l'OTA.
+Un **nouvel** appareil (A2DP, SPP, BLE) ne peut s'appairer que pendant **2 minutes après la mise sous tension**, ou après un appui sur **APPAIRER** dans la page Bluetooth de l'écran TFT. Hors fenêtre, l'ampli n'est plus découvrable et refuse les demandes d'appairage ; les appareils déjà appairés se reconnectent normalement. Le SPP exige un lien authentifié et la caractéristique BLE NUS un lien chiffré : un appareil non appairé ne peut envoyer aucune commande.
 
 ---
 

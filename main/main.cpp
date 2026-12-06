@@ -1,4 +1,7 @@
 #include "app_events.hpp"
+
+#include <cstdio>
+#include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -15,22 +18,38 @@ dsproamp::AppContext g_app;
 void read_audio_snap(float &vol, float &bal) {
     vol = -20.0f;
     bal = 0.0f;
-    if (g_app.app_state_mutex == nullptr ||
-        xSemaphoreTake(g_app.app_state_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-        vol = g_app.config.config().volume_general_db;
-        bal = g_app.config.config().balance_db;
-        if (g_app.app_state_mutex != nullptr) {
-            xSemaphoreGive(g_app.app_state_mutex);
+    g_app.config.read([&](const dsproamp::cfg::AppConfig &c) {
+        vol = c.volume_general_db;
+        bal = c.balance_db;
+    });
+}
+/** Marge de pile restante (octets) des tâches applicatives : sert à ajuster leurs tailles. */
+void log_stack_margins() {
+    static constexpr const char *kTasks[] = {
+        "ui_render", "cmd_dispatcher", "bt_i2s_audio", "input_scanner",
+        "nvs_lazy_saver", "usb_rate_mon", "main",
+    };
+    char line[200];
+    int pos = 0;
+    for (const char *name : kTasks) {
+        TaskHandle_t h = xTaskGetHandle(name);
+        if (h == nullptr || pos >= static_cast<int>(sizeof(line)) - 1) {
+            continue;
         }
+        const unsigned free_b = static_cast<unsigned>(uxTaskGetStackHighWaterMark(h) * sizeof(StackType_t));
+        pos += std::snprintf(line + pos, sizeof(line) - static_cast<size_t>(pos), "%s%s=%u",
+                             pos > 0 ? " " : "", name, free_b);
     }
+    ESP_LOGI(kTag, "[PILES] marge libre (o) : %s", line);
 }
 }  // namespace
 
 extern "C" void app_main(void) {
     ESP_ERROR_CHECK(dsproamp::system_init(g_app));
 
-    ESP_LOGI(kTag, "Code cadence STM32 initial : %u | Phase 8 v1.2.0 prete",
-             static_cast<unsigned>(dsproamp::audio::AudioManager::read_stm32_rate_code()));
+    ESP_LOGI(kTag, "Code cadence STM32 initial : %u | firmware v%s pret",
+             static_cast<unsigned>(dsproamp::audio::AudioManager::read_stm32_rate_code()),
+             esp_app_get_description()->version);
 
     int64_t last_diag_log_ms = esp_timer_get_time() / 1000;
 
@@ -103,6 +122,7 @@ extern "C" void app_main(void) {
                      static_cast<unsigned long>(esp_get_free_heap_size()),
                      static_cast<unsigned long>(esp_get_minimum_free_heap_size()),
                      static_cast<unsigned long>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+            log_stack_margins();
             for (uint8_t i = 0; i < static_cast<uint8_t>(dsproamp::amp::AmpIndex::kCount); ++i) {
                 const auto amp_idx = static_cast<dsproamp::amp::AmpIndex>(i);
                 if (g_app.amps.is_present(amp_idx)) {

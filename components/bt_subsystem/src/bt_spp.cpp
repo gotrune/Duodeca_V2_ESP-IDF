@@ -27,7 +27,7 @@ void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
         case ESP_SPP_INIT_EVT:
             if (param->init.status == ESP_SPP_SUCCESS) {
                 esp_err_t err = esp_spp_start_srv(
-                    ESP_SPP_SEC_NONE, ESP_SPP_ROLE_SLAVE, 0, kSppServerName);
+                    ESP_SPP_SEC_AUTHENTICATE, ESP_SPP_ROLE_SLAVE, 0, kSppServerName);
                 if (err != ESP_OK) {
                     ESP_LOGE(kTag, "esp_spp_start_srv echoue : %s", esp_err_to_name(err));
                 }

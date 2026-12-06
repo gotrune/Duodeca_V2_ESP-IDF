@@ -312,15 +312,10 @@ void page_calib_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                     Xpt2046Touch::compute_calibration_from_corners(s.calib_corners, new_cal);
                     drv.touch->set_calibration(new_cal);
                     if (svc.config != nullptr) {
-                        SemaphoreHandle_t mtx = svc.config->mutex();
-                        if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-                            std::memcpy(svc.config->config().touch_cal.cal_data,
+                        svc.config->update(cfg::SaveMask::TouchCal, [&](cfg::AppConfig &c) {
+                            std::memcpy(c.touch_cal.cal_data,
                                         new_cal, sizeof(new_cal));
-                            svc.config->mark_dirty(cfg::SaveMask::TouchCal);
-                            if (mtx != nullptr) {
-                                xSemaphoreGive(mtx);
-                            }
-                        }
+                        });
                     }
 
                     s.calib_state = CalibState::Done;
@@ -552,15 +547,10 @@ void azerty_press(const AzertyKey &key, UiState &s, const UiServices &svc) {
         case 4:  // VALIDER
             if (s.azerty_text[0] != '\0' && std::strcmp(s.azerty_text, s.azerty_orig_text) != 0) {
                 if (svc.config != nullptr) {
-                    SemaphoreHandle_t mtx = svc.config->mutex();
-                    if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-                        std::snprintf(svc.config->config().bt_name, sizeof(svc.config->config().bt_name), "%s",
+                    svc.config->update(cfg::SaveMask::BtName, [&](cfg::AppConfig &c) {
+                        std::snprintf(c.bt_name, sizeof(c.bt_name), "%s",
                                       s.azerty_text);
-                        svc.config->mark_dirty(cfg::SaveMask::BtName);
-                        if (mtx != nullptr) {
-                            xSemaphoreGive(mtx);
-                        }
-                    }
+                    });
                 }
                 if (svc.bt != nullptr) {
                     svc.bt->restart_with_name(s.azerty_text);

@@ -142,8 +142,8 @@ void draw_filter_card(St7796Spi &tft, const UiTheme &theme, int side, uint8_t ba
         std::snprintf(title, sizeof(title), "%.12s", mv_band_label(band));
         tft.draw_text(title, c.x + 10, c.y + 10, 2, sel ? theme.accent_primary : theme.text_secondary,
                       theme.bg_surface, TextDatum::TopLeft);
-        draw_flat_button(tft, theme, flt_minus(side), "-", theme.accent_secondary);
-        draw_flat_button(tft, theme, flt_plus(side), "+", theme.accent_secondary);
+        draw_step_button(tft, theme, flt_minus(side), "-");
+        draw_step_button(tft, theme, flt_plus(side), "+");
     }
     if (full || sh.band.state != b.state) {
         draw_toggle_switch(tft, theme, static_cast<int16_t>(c.x + 166), static_cast<int16_t>(c.y + 6),

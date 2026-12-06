@@ -56,10 +56,11 @@ CONFIG_BT_BTU_TASK_STACK_SIZE=4608
 # Arbitrage RF logiciel entre Classic BT et BLE
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 
-# Diagnostic & Coredump désactivé (partition 0x3f0000 réservée à dspmap)
-CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
-# CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH is not set
-# CONFIG_ESP_COREDUMP_ENABLE is not set
+# Diagnostic : coredump en flash (partition « coredump » 64 Ko, cf. partitions.csv ; sans OTA)
+# Lecture après un plantage : pio pkg exec -- espcoredump.py info_corefile <firmware.elf>
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
 
 # Console série UART0 115200 bauds
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y

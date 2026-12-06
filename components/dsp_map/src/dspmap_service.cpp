@@ -322,20 +322,17 @@ void DspMapService::clamp_source_to_pending() {
     if (config_ == nullptr || pending_hmi_.source_count == 0) {
         return;
     }
-    SemaphoreHandle_t mtx = config_->mutex();
-    if (mtx != nullptr && xSemaphoreTake(mtx, pdMS_TO_TICKS(100)) != pdTRUE) {
+    bool ok = true;
+    if (!config_->read([&](const cfg::AppConfig &c) { ok = pending_hmi_.has_source(c.src); })) {
         return;
     }
-    const uint8_t cur = config_->config().src;
-    const bool ok = pending_hmi_.has_source(cur);
     if (!ok) {
-        config_->config().src = pending_hmi_.sources[0].phys_input;
-    }
-    if (mtx != nullptr) {
-        xSemaphoreGive(mtx);
-    }
-    if (!ok) {
-        config_->mark_dirty(cfg::SaveMask::Source);
+        const uint8_t first = pending_hmi_.sources[0].phys_input;
+        config_->update(cfg::SaveMask::Source, [&](cfg::AppConfig &c) {
+            if (!pending_hmi_.has_source(c.src)) {
+                c.src = first;
+            }
+        });
     }
 }
 
@@ -382,13 +379,7 @@ void DspMapService::apply_source_after_reload() {
         return;
     }
     uint8_t src = 1;
-    SemaphoreHandle_t mtx = config_->mutex();
-    if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-        src = config_->config().src;
-        if (mtx != nullptr) {
-            xSemaphoreGive(mtx);
-        }
-    }
+    config_->read([&](const cfg::AppConfig &c) { src = c.src; });
     if (src <= 3 && static_cast<uint8_t>(audio_->current_source()) != src) {
         audio_->select_source(static_cast<audio::AudioSource>(src));
     }

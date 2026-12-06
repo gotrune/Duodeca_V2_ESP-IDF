@@ -8,6 +8,7 @@ idf_component_register(
         nvs_flash
         esp_system
         esp_timer
+        esp_app_format
         freertos
         board_hal
         adau1701_dsp

@@ -21,6 +21,12 @@ void update_metadata_field(uint8_t attr_id, const uint8_t *text, int len);
 void clear_metadata();
 bool is_playing_cached();
 
+// Fenêtre d'appairage (bt_pairing.cpp) : seuls les nouveaux appairages sont limités
+void pairing_open(uint32_t seconds);
+void pairing_close();
+bool pairing_is_open();
+uint32_t pairing_seconds_left();
+
 // Sous-module AVRCP 1.6 (bt_avrcp.cpp)
 esp_err_t avrcp_init();
 esp_err_t avrcp_deinit();

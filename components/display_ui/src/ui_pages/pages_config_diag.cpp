@@ -80,14 +80,9 @@ void sync_amp_regs_to_config(const UiServices &svc) {
     }
     uint8_t regs[2][amp::kRegCount] = {};
     svc.amps->get_cached_registers(regs);
-    SemaphoreHandle_t mtx = svc.config->mutex();
-    if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-        std::memcpy(svc.config->config().amp_regs, regs, sizeof(regs));
-        svc.config->mark_dirty(cfg::SaveMask::AmpRegs);
-        if (mtx != nullptr) {
-            xSemaphoreGive(mtx);
-        }
-    }
+    svc.config->update(cfg::SaveMask::AmpRegs, [&](cfg::AppConfig &c) {
+        std::memcpy(c.amp_regs, regs, sizeof(regs));
+    });
 }
 
 void draw_reg_cell(St7796Spi &tft, const UiTheme &theme, int amp, int reg_idx, uint8_t value) {
@@ -184,7 +179,7 @@ void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
                 break;
             case 1:
                 std::snprintf(sub, sizeof(sub), "%s",
-                              (svc.bt != nullptr && svc.bt->is_a2dp_connected()) ? "Connecte" : "Deconnecte");
+                              (svc.bt != nullptr && svc.bt->is_a2dp_connected()) ? "Connecté" : "Déconnecté");
                 break;
             case 2:
                 std::snprintf(sub, sizeof(sub), "%s", theme.name);
@@ -193,7 +188,7 @@ void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
                 std::snprintf(sub, sizeof(sub), "SPDIF %s", hal::GpioCtrl::get_spdif_switch() ? "On" : "Off");
                 break;
             default:
-                std::snprintf(sub, sizeof(sub), "Ecran tactile");
+                std::snprintf(sub, sizeof(sub), "Écran tactile");
                 break;
         }
         const Rect &r = kRectsConfig[i];
@@ -276,7 +271,7 @@ void page_amp_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
         s.amp_last_a1 = a1;
     }
     if (force || s.amp_last_d1 != d1) {
-        draw_amp_box(1, "Gain numerique Ampli 1", kDigitalGainNames[d1], s.selected_amp_field == 1);
+        draw_amp_box(1, "Gain numérique Ampli 1", kDigitalGainNames[d1], s.selected_amp_field == 1);
         s.amp_last_d1 = d1;
     }
     if (force || s.amp_last_a2 != a2) {
@@ -284,11 +279,11 @@ void page_amp_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
         s.amp_last_a2 = a2;
     }
     if (force || s.amp_last_d2 != d2) {
-        draw_amp_box(3, "Gain numerique Ampli 2", kDigitalGainNames[d2], s.selected_amp_field == 3);
+        draw_amp_box(3, "Gain numérique Ampli 2", kDigitalGainNames[d2], s.selected_amp_field == 3);
         s.amp_last_d2 = d2;
     }
     if (force || s.amp_last_fs != fs) {
-        draw_amp_box(4, "Frequence FS", kSampleRateNames[fs], s.selected_amp_field == 4);
+        draw_amp_box(4, "Fréquence FS", kSampleRateNames[fs], s.selected_amp_field == 4);
         s.amp_last_fs = fs;
     }
     if (force || s.amp_last_pwm != pwm) {
@@ -470,7 +465,7 @@ void page_lcdcfg_begin(St7796Spi &tft, const UiTheme &theme, UiState &s,
     draw_sub_header(tft, theme, "ECRAN");
     tft.fill_round_rect(kLcdTheme.x, kLcdTheme.y, kLcdTheme.w, kLcdTheme.h, 10, theme.bg_surface);
     tft.draw_round_rect(kLcdTheme.x, kLcdTheme.y, kLcdTheme.w, kLcdTheme.h, 10, theme.border);
-    tft.draw_text("Theme", kLcdTheme.x + 12, kLcdTheme.center_y(), 2, theme.text_secondary, theme.bg_surface,
+    tft.draw_text("Thème", kLcdTheme.x + 12, kLcdTheme.center_y(), 2, theme.text_secondary, theme.bg_surface,
                   TextDatum::MiddleLeft);
     draw_flat_button(tft, theme, kLcdThemePrev, "<", theme.accent_secondary);
     draw_flat_button(tft, theme, kLcdThemeNext, ">", theme.accent_secondary);
@@ -490,8 +485,9 @@ void page_lcdcfg_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
     const bool force_field = (s.selected_lcd_field != s.lcd_last_field);
     if (force_field || cfg.lcd.brightness != s.lcd_last_brightness) {
         char txt[8];
-        std::snprintf(txt, sizeof(txt), "%u", static_cast<unsigned>(cfg.lcd.brightness));
-        draw_slider_row(tft, theme, kLcdRows[0], "Luminosite", txt, static_cast<float>(cfg.lcd.brightness), 5.0f,
+        std::snprintf(txt, sizeof(txt), "%u %%",
+                      static_cast<unsigned>((cfg.lcd.brightness * 100U + 127U) / 255U));
+        draw_slider_row(tft, theme, kLcdRows[0], "Luminosité", txt, static_cast<float>(cfg.lcd.brightness), 5.0f,
                         255.0f, s.selected_lcd_field == 0, force_field);
         s.lcd_last_brightness = cfg.lcd.brightness;
     }
@@ -536,14 +532,9 @@ bool page_lcdcfg_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, 
 
     auto set_brightness = [&](int val) {
         const uint8_t br = static_cast<uint8_t>(std::clamp(val, 5, 255));
-        SemaphoreHandle_t mtx = svc.config->mutex();
-        if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            svc.config->config().lcd.brightness = br;
-            svc.config->mark_dirty(cfg::SaveMask::LcdCfg);
-            if (mtx != nullptr) {
-                xSemaphoreGive(mtx);
-            }
-        }
+        svc.config->update(cfg::SaveMask::LcdCfg, [&](cfg::AppConfig &c) {
+            c.lcd.brightness = br;
+        });
 #if defined(CONFIG_DSPROAMP_HW_TFT_TOUCH)
         hal::GpioCtrl::set_backlight(br);
 #endif
@@ -551,14 +542,9 @@ bool page_lcdcfg_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, 
 
     auto set_timeout_sec = [&](int sec) {
         const uint16_t ms = static_cast<uint16_t>(std::clamp(sec, 1, 61) * 1000);
-        SemaphoreHandle_t mtx = svc.config->mutex();
-        if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            svc.config->config().lcd.timeout_ms = ms;
-            svc.config->mark_dirty(cfg::SaveMask::LcdCfg);
-            if (mtx != nullptr) {
-                xSemaphoreGive(mtx);
-            }
-        }
+        svc.config->update(cfg::SaveMask::LcdCfg, [&](cfg::AppConfig &c) {
+            c.lcd.timeout_ms = ms;
+        });
     };
 
     snapshot_config(svc, s.scratch_cfg);
@@ -605,14 +591,9 @@ void lcd_toggle_theme(UiState &s, const UiServices &svc) {
     }
     // Bascule à partir du thème affiché (la config peut ne pas encore le refléter)
     const uint8_t next_theme = (s.theme_id == ThemeId::Classic) ? 1U : 0U;
-    SemaphoreHandle_t mtx = svc.config->mutex();
-    if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-        svc.config->config().lcd.theme_id = next_theme;
-        svc.config->mark_dirty(cfg::SaveMask::LcdCfg);
-        if (mtx != nullptr) {
-            xSemaphoreGive(mtx);
-        }
-    }
+    svc.config->update(cfg::SaveMask::LcdCfg, [&](cfg::AppConfig &c) {
+        c.lcd.theme_id = next_theme;
+    });
     s.theme_id = static_cast<ThemeId>(next_theme);
 }
 
@@ -633,13 +614,14 @@ void page_btinfo_begin(St7796Spi &tft, const UiTheme &theme, UiState &s,
     s.btinfo_last_artist[0] = '\0';
     s.btinfo_last_title[0] = '\0';
     s.btinfo_last_album[0] = '\0';
+    s.btinfo_last_pair_s = 0xFFFFFFFFu;
 
     page_btinfo_update(tft, theme, s, svc, now_ms);
 }
 
 void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                         const UiServices &svc, int64_t now_ms) {
-    if (s.btinfo_last_check_ms != 0 && (now_ms - s.btinfo_last_check_ms) < 500) {
+    if (s.btinfo_last_check_ms != 0 && (now_ms - s.btinfo_last_check_ms) < 250) {
         return;
     }
     s.btinfo_last_check_ms = now_ms;
@@ -654,8 +636,10 @@ void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
     char artist[64] = "";
     char title[64] = "";
     char album[64] = "";
+    uint32_t pair_s = 0;
 
     if (svc.bt != nullptr) {
+        pair_s = svc.bt->pairing_seconds_left();
         conn = svc.bt->is_a2dp_connected();
         ble = svc.bt->is_ble_connected();
         spp = svc.bt->is_spp_connected();
@@ -691,7 +675,8 @@ void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                           std::strcmp(s.btinfo_last_mac, mac) != 0 ||
                           std::strcmp(s.btinfo_last_artist, artist) != 0 ||
                           std::strcmp(s.btinfo_last_title, title) != 0 ||
-                          std::strcmp(s.btinfo_last_album, album) != 0);
+                          std::strcmp(s.btinfo_last_album, album) != 0 ||
+                          s.btinfo_last_pair_s != pair_s);
     if (!changed && s.btinfo_last_mac[0] != '\0') {
         return;
     }
@@ -704,13 +689,16 @@ void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
     std::snprintf(s.btinfo_last_artist, sizeof(s.btinfo_last_artist), "%s", artist);
     std::snprintf(s.btinfo_last_title, sizeof(s.btinfo_last_title), "%s", title);
     std::snprintf(s.btinfo_last_album, sizeof(s.btinfo_last_album), "%s", album);
+    s.btinfo_last_pair_s = pair_s;
 
     {
         const Rect r = bt_info_rect(0);
         const uint16_t bg = conn ? theme.accent_success : theme.accent_error;
         tft.fill_round_rect(r.x, r.y, r.w, r.h, 10, bg);
-        tft.draw_text("Statut", r.x + 10, r.y + 7, 1, kColorBlack, bg, TextDatum::TopLeft);
-        tft.draw_text(conn ? "Connecte" : "Deconnecte", r.center_x(), r.center_y() + 7, 2, kColorBlack, bg,
+        char lbl[32];
+        std::snprintf(lbl, sizeof(lbl), "Statut  BLE:%d SPP:%d", ble ? 1 : 0, spp ? 1 : 0);
+        tft.draw_text(lbl, r.x + 10, r.y + 7, 1, kColorBlack, bg, TextDatum::TopLeft);
+        tft.draw_text(conn ? "Connecté" : "Déconnecté", r.center_x(), r.center_y() + 7, 2, kColorBlack, bg,
                       TextDatum::MiddleCenter);
     }
     {
@@ -733,9 +721,26 @@ void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
     draw_fit(3, "Titre", title);
     draw_fit(4, "Album", album);
 
-    char link_buf[24];
-    std::snprintf(link_buf, sizeof(link_buf), "BLE:%d SPP:%d", ble ? 1 : 0, spp ? 1 : 0);
-    draw_fit(5, mac, link_buf);
+    {
+        // Fenêtre d'appairage des nouveaux appareils : toucher la case pour l'ouvrir (2 min)
+        const Rect r = bt_info_rect(5);
+        const bool open = pair_s > 0;
+        const uint16_t bg = open ? theme.accent_primary : theme.bg_surface;
+        const uint16_t fg = open ? kColorBlack : theme.accent_secondary;
+        tft.fill_round_rect(r.x, r.y, r.w, r.h, 10, bg);
+        if (!open) {
+            tft.draw_round_rect(r.x, r.y, r.w, r.h, 10, theme.accent_secondary);
+        }
+        tft.draw_text(mac, r.x + 10, r.y + 7, 1, open ? kColorBlack : theme.text_secondary, bg,
+                      TextDatum::TopLeft);
+        char val[24];
+        if (open) {
+            std::snprintf(val, sizeof(val), "Appairage %lus", static_cast<unsigned long>(pair_s));
+        } else {
+            std::snprintf(val, sizeof(val), "APPAIRER");
+        }
+        tft.draw_text(val, r.center_x(), r.center_y() + 7, 2, fg, bg, TextDatum::MiddleCenter);
+    }
 }
 
 void btinfo_edit_name(UiState &s, const UiServices &svc) {
@@ -749,6 +754,16 @@ bool page_btinfo_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) 
     }
     if (bt_edit_rect().contains(x, y)) {
         btinfo_edit_name(s, svc);
+        return true;
+    }
+    if (bt_info_rect(5).contains(x, y) && svc.bt != nullptr) {
+        // Ouvre la fenêtre d'appairage (ou la ferme si elle l'est déjà)
+        if (svc.bt->is_pairing_open()) {
+            svc.bt->close_pairing_window();
+        } else {
+            svc.bt->open_pairing_window();
+        }
+        s.btinfo_last_check_ms = 0;
         return true;
     }
     if (kRectSubBack.contains(x, y)) {
@@ -772,7 +787,7 @@ void page_general_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
     const uint8_t lsb = gpio_get_level(pins::kStm32FrLsb) ? 1U : 0U;
 
     draw_switch_row(tft, theme, kGenBoot0, "Mode Boot STM32", boot0);
-    draw_switch_row(tft, theme, kGenSpdif, "Entree SPDIF", spdif);
+    draw_switch_row(tft, theme, kGenSpdif, "Entrée SPDIF", spdif);
     draw_led_indicator(tft, theme, kGenLeds[0], "IO34", hsb != 0);
     draw_led_indicator(tft, theme, kGenLeds[1], "IO35", lsb != 0);
 
@@ -803,7 +818,7 @@ void page_general_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
         s.gen_last_boot0 = boot0;
     }
     if (s.gen_last_spdif != spdif) {
-        draw_switch_row(tft, theme, kGenSpdif, "Entree SPDIF", spdif);
+        draw_switch_row(tft, theme, kGenSpdif, "Entrée SPDIF", spdif);
         s.gen_last_spdif = spdif;
     }
     if (s.gen_last_hsb != hsb) {

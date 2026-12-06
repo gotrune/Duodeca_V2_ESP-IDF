@@ -48,9 +48,44 @@ public:
     bool is_saver_running() const { return saver_task_handle_ != nullptr; }
     NvsStats get_stats() const;
 
-    AppConfig &config() { return config_; }
+    static constexpr uint32_t kLockTimeoutMs = 200;
+
+    /**
+     * @brief Modification verrouillée de la configuration : `fn(AppConfig &)` puis mark_dirty(mask)
+     *        (sauvegarde NVS différée). Seule façon de modifier la configuration hors démarrage.
+     * @return ESP_OK, ou ESP_ERR_TIMEOUT (journalisé) si le verrou n'a pas été obtenu.
+     */
+    template <typename Fn>
+    esp_err_t update(SaveMask mask, Fn &&fn, uint32_t timeout_ms = kLockTimeoutMs) {
+        if (!lock(timeout_ms, "update")) {
+            return ESP_ERR_TIMEOUT;
+        }
+        fn(config_);
+        unlock();
+        if (mask != SaveMask::None) {
+            mark_dirty(mask);
+        }
+        return ESP_OK;
+    }
+
+    /** @brief Lecture verrouillée : `fn(const AppConfig &)`. false (journalisé) si verrou non obtenu. */
+    template <typename Fn>
+    bool read(Fn &&fn, uint32_t timeout_ms = kLockTimeoutMs) const {
+        if (!lock(timeout_ms, "read")) {
+            return false;
+        }
+        fn(static_cast<const AppConfig &>(config_));
+        unlock();
+        return true;
+    }
+
+    /** @brief Copie verrouillée de toute la configuration. */
+    bool snapshot(AppConfig &out, uint32_t timeout_ms = kLockTimeoutMs) const {
+        return read([&](const AppConfig &c) { out = c; }, timeout_ms);
+    }
+
+    /** @brief Accès direct SANS verrou : réservé à l'initialisation (une seule tâche). */
     const AppConfig &config() const { return config_; }
-    SemaphoreHandle_t mutex() const { return state_mutex_; }
 
     /**
      * @brief Rappel appelé à chaque modification de réglage (mark_dirty), depuis la tâche
@@ -87,6 +122,9 @@ public:
     }
 
 private:
+    bool lock(uint32_t timeout_ms, const char *what) const;
+    void unlock() const;
+
     ChangeCallback change_cb_ = nullptr;
     void *change_cb_ctx_ = nullptr;
 

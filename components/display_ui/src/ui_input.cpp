@@ -182,14 +182,9 @@ void adjust_amp_field(int field, int delta, const UiServices &svc) {
 
     if (amp_changed && svc.config != nullptr) {
         svc.amps->get_cached_registers(regs);
-        SemaphoreHandle_t mtx = svc.config->mutex();
-        if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            std::memcpy(svc.config->config().amp_regs, regs, sizeof(regs));
-            svc.config->mark_dirty(cfg::SaveMask::AmpRegs);
-            if (mtx != nullptr) {
-                xSemaphoreGive(mtx);
-            }
-        }
+        svc.config->update(cfg::SaveMask::AmpRegs, [&](cfg::AppConfig &c) {
+            std::memcpy(c.amp_regs, regs, sizeof(regs));
+        });
     }
 }
 
@@ -202,14 +197,9 @@ void adjust_lcd_field(int field, int delta, UiState &s, const UiServices &svc) {
 
     if ((field % 2) == 0) {
         const uint8_t br = static_cast<uint8_t>(std::clamp<int>(cfg.lcd.brightness + delta * 5, 5, 255));
-        SemaphoreHandle_t mtx = svc.config->mutex();
-        if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            svc.config->config().lcd.brightness = br;
-            svc.config->mark_dirty(cfg::SaveMask::LcdCfg);
-            if (mtx != nullptr) {
-                xSemaphoreGive(mtx);
-            }
-        }
+        svc.config->update(cfg::SaveMask::LcdCfg, [&](cfg::AppConfig &c) {
+            c.lcd.brightness = br;
+        });
 #if defined(CONFIG_DSPROAMP_HW_TFT_TOUCH)
         hal::GpioCtrl::set_backlight(br);
 #endif
@@ -218,14 +208,9 @@ void adjust_lcd_field(int field, int delta, UiState &s, const UiServices &svc) {
         if (sec < 1) sec = 61;
         if (sec > 61) sec = 1;
         const uint16_t ms = static_cast<uint16_t>(sec * 1000);
-        SemaphoreHandle_t mtx = svc.config->mutex();
-        if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            svc.config->config().lcd.timeout_ms = ms;
-            svc.config->mark_dirty(cfg::SaveMask::LcdCfg);
-            if (mtx != nullptr) {
-                xSemaphoreGive(mtx);
-            }
-        }
+        svc.config->update(cfg::SaveMask::LcdCfg, [&](cfg::AppConfig &c) {
+            c.lcd.timeout_ms = ms;
+        });
     }
 }
 

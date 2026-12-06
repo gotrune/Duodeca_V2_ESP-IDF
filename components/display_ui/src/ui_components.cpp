@@ -20,15 +20,7 @@ bool snapshot_config(const UiServices &svc, cfg::AppConfig &out_cfg) {
         out_cfg = cfg::AppConfig{};
         return false;
     }
-    SemaphoreHandle_t mtx = svc.config->mutex();
-    if (mtx != nullptr && xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) != pdTRUE) {
-        return false;
-    }
-    out_cfg = svc.config->config();
-    if (mtx != nullptr) {
-        xSemaphoreGive(mtx);
-    }
-    return true;
+    return svc.config->snapshot(out_cfg);
 }
 
 void open_numeric_keypad(UiState &s, const char *title, KeypadTarget target,
@@ -139,7 +131,7 @@ void draw_circular_gauge(St7796Spi &tft, const UiTheme &theme, const GaugeConfig
         std::snprintf(padded_val, sizeof(padded_val), " %s ", raw_val);
         tft.fill_rect(static_cast<int16_t>(cfg.cx - 60), static_cast<int16_t>(cfg.cy - 19),
                       120, 27, theme.bg_surface);
-        const uint16_t val_fg = highlighted ? kColorAccentRed : theme.text_primary;
+        const uint16_t val_fg = highlighted ? theme.accent_secondary : theme.text_primary;
         tft.draw_text(padded_val, cfg.cx, static_cast<int16_t>(cfg.cy - 5), 3,
                       val_fg, theme.bg_surface, TextDatum::MiddleCenter);
         tft.draw_text(cfg.unit ? cfg.unit : "dB", cfg.cx,
@@ -206,7 +198,7 @@ void draw_labeled_rect(St7796Spi &tft, const UiTheme &theme, const Rect &r,
 void draw_labeled_rect_highlighted(St7796Spi &tft, const UiTheme &theme, const Rect &r,
                                    const char *label, const char *value,
                                    bool highlighted, uint8_t size) {
-    const uint16_t lbl_col = highlighted ? kColorAccentRed : theme.text_secondary;
+    const uint16_t lbl_col = highlighted ? theme.accent_secondary : theme.text_secondary;
     draw_labeled_rect(tft, theme, r, label, value,
                       theme.bg_surface, lbl_col, theme.text_primary, theme.border, size, size);
 }

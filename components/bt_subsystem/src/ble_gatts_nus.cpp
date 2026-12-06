@@ -83,7 +83,7 @@ const esp_gatts_attr_db_t s_nus_attr_db[IDX_NB] = {
         {ESP_GATT_AUTO_RSP},
         {ESP_UUID_LEN_128,
          const_cast<uint8_t *>(kNusRxUuid128),
-         ESP_GATT_PERM_WRITE,
+         ESP_GATT_PERM_WRITE_ENCRYPTED,  // commandes : lien chiffré (appareil appairé) exigé
          256,
          sizeof(s_rx_dummy_val),
          s_rx_dummy_val},
@@ -113,7 +113,7 @@ const esp_gatts_attr_db_t s_nus_attr_db[IDX_NB] = {
         {ESP_GATT_AUTO_RSP},
         {ESP_UUID_LEN_16,
          const_cast<uint8_t *>(reinterpret_cast<const uint8_t *>(&kCccdUuid)),
-         ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE,
+         ESP_GATT_PERM_READ | ESP_GATT_PERM_WRITE_ENCRYPTED,
          sizeof(s_tx_cccd_val),
          sizeof(s_tx_cccd_val),
          s_tx_cccd_val},
@@ -188,6 +188,24 @@ void start_adv_if_idle() {
 
 void gap_ble_cb(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
     switch (event) {
+        case ESP_GAP_BLE_SEC_REQ_EVT: {
+            // Demande d'appairage BLE : acceptée seulement pendant la fenêtre d'appairage
+            const bool accept = detail::pairing_is_open();
+            esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr, accept);
+            ESP_LOGI(kTag, "Demande d'appairage BLE %s",
+                     accept ? "acceptee (fenetre d'appairage)" : "REFUSEE (fenetre d'appairage fermee)");
+            break;
+        }
+
+        case ESP_GAP_BLE_AUTH_CMPL_EVT:
+            if (param->ble_security.auth_cmpl.success) {
+                ESP_LOGI(kTag, "Lien BLE chiffre (appareil appaire)");
+            } else {
+                ESP_LOGW(kTag, "Echec appairage / chiffrement BLE (reason=0x%x)",
+                         static_cast<unsigned>(param->ble_security.auth_cmpl.fail_reason));
+            }
+            break;
+
         case ESP_GAP_BLE_ADV_DATA_SET_COMPLETE_EVT: {
             const uint8_t mask = s_adv_cfg_mask.fetch_or(0x01) | 0x01;
             if ((mask & 0x03U) == 0x03U) {
@@ -385,6 +403,21 @@ esp_err_t ble_nus_init(const char *device_name) {
     err = esp_ble_gap_register_callback(gap_ble_cb);
     if (err != ESP_OK) {
         return err;
+    }
+
+    // Sécurité BLE : appairage « Just Works » avec mémorisation (bonding), possible seulement
+    // pendant la fenêtre d'appairage (ESP_GAP_BLE_SEC_REQ_EVT) ; écritures sur lien chiffré.
+    {
+        esp_ble_auth_req_t auth_req = ESP_LE_AUTH_BOND;
+        esp_ble_io_cap_t iocap = ESP_IO_CAP_NONE;
+        uint8_t key_size = 16;
+        uint8_t init_key = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
+        uint8_t rsp_key = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
+        esp_ble_gap_set_security_param(ESP_BLE_SM_AUTHEN_REQ_MODE, &auth_req, sizeof(auth_req));
+        esp_ble_gap_set_security_param(ESP_BLE_SM_IOCAP_MODE, &iocap, sizeof(iocap));
+        esp_ble_gap_set_security_param(ESP_BLE_SM_MAX_KEY_SIZE, &key_size, sizeof(key_size));
+        esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &init_key, sizeof(init_key));
+        esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &rsp_key, sizeof(rsp_key));
     }
     err = esp_ble_gatts_register_callback(gatts_cb);
     if (err != ESP_OK) {

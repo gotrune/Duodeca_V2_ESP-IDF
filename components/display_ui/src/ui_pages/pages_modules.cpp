@@ -56,11 +56,15 @@ void draw_row(St7796Spi &tft, const UiTheme &theme, const Rect &r, const dspmap:
     if (full) {
         tft.fill_round_rect(r.x, r.y, r.w, r.h, 10, theme.bg_surface);
         tft.draw_round_rect(r.x, r.y, r.w, r.h, 10, selected ? theme.accent_primary : theme.border);
-        tft.draw_text(it.label, r.x + 12, r.center_y(), static_cast<uint8_t>(r.w < 440 ? 1 : 2), theme.text_primary,
-                      theme.bg_surface, TextDatum::MiddleLeft);
+        // Libellé lisible (échelle 2) s'il tient avant la valeur (9 caractères d'échelle 2 alignés
+        // à droite à r.w - 126), sinon échelle 1
+        const int16_t avail = static_cast<int16_t>(r.w - 126 - 9 * 12 - 16);
+        const uint8_t lbl_size = (St7796Spi::text_width(it.label, 2) <= avail) ? 2 : 1;
+        tft.draw_text(it.label, r.x + 12, r.center_y(), lbl_size, theme.text_primary, theme.bg_surface,
+                      TextDatum::MiddleLeft);
         if (!is_bool) {
-            draw_flat_button(tft, theme, minus_rect(r), "-", theme.accent_secondary);
-            draw_flat_button(tft, theme, plus_rect(r), "+", theme.accent_secondary);
+            draw_step_button(tft, theme, minus_rect(r), "-");
+            draw_step_button(tft, theme, plus_rect(r), "+");
         }
     }
     char val[20];
