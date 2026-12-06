@@ -7,6 +7,10 @@
 #include "display_ui.hpp"
 #include "tas5760m.hpp"
 
+namespace dsproamp::input {
+struct IrEvent;
+}
+
 namespace dsproamp::ui {
 
 namespace param_id {
@@ -17,6 +21,8 @@ inline constexpr int kMainSource = 2;
 inline constexpr int kMainConfig = 15;
 inline constexpr int kMainEq = 16;
 inline constexpr int kMainDelay = 17;
+inline constexpr int kMainFilters = 20;
+inline constexpr int kMainComp = 21;
 
 inline constexpr int kEqBand = 3;
 inline constexpr int kEqFreq = 4;
@@ -47,6 +53,7 @@ enum class KeypadTarget : uint8_t {
     EqFreq,
     EqGain,
     EqQ,
+    Ctrl,  // contrôle générique de la map (keypad_ctrl_id)
 };
 
 enum class CalibState : uint8_t {
@@ -77,6 +84,9 @@ struct UiState {
     int64_t last_activity_ms = 0;
     int64_t input_block_until_ms = 0;
     int64_t last_touch_ms = 0;
+    bool touch_down = false;        // doigt posé depuis le toucher précédent
+    uint8_t touch_misses = 0;
+    bool touch_repeatable = false;  // la zone touchée accepte la répétition (+, -, curseur)
     bool force_redraw = false;
 
     PageId *current_page_ptr = nullptr;
@@ -101,9 +111,7 @@ struct UiState {
     bool main_last_vol_sel = false;
     bool main_last_bal_sel = false;
     bool main_last_src_sel = false;
-    bool main_last_hl_cfg = false;
-    bool main_last_hl_eq = false;
-    bool main_last_hl_delay = false;
+    int main_last_focus = -1;  // onglet visé par la télécommande
     bool main_last_bt_conn = false;
     bool main_last_playing = false;
     uint8_t main_last_bt_src = 255;
@@ -116,11 +124,23 @@ struct UiState {
     float eq_last_q = -999.0f;
     uint8_t eq_last_type = 255;
     bool eq_last_enabled = false;
-    bool eq_last_band_sel = false;
-    bool eq_last_freq_sel = false;
-    bool eq_last_gain_sel = false;
-    bool eq_last_q_sel = false;
-    bool eq_last_type_sel = false;
+    int eq_last_sel = -1;
+
+    // Page Filters
+    int flt_line = 0;
+    int flt_side = 0;   // 0 = passe-haut, 1 = passe-bas
+    int flt_field = 2;  // 0 voie (télécommande), 2 fréquence, 3 gain, 4 Q, 5 type
+
+    // Page Comp
+    int comp_unit = 0;
+    int comp_side = 2;  // 0 = G, 1 = D, 2 = G+D
+    int comp_field = 0; // -1 sélecteur, 0 seuil, 1 gain, 2 voie, 3 compresseur
+    bool mod_seg_focus = false;  // télécommande : sélecteur COMPRESSEURS / AUTRES BLOCS
+    bool out_seg_focus = false;  // télécommande : sélecteur DELAIS / VOLUMES
+    int gen_field = 0;           // page Général : 0 Boot STM32, 1 SPDIF
+    int gen_last_field = -1;
+    int azerty_sel = 0;          // touche du clavier AZERTY choisie à la télécommande
+    int azerty_last_sel = -1;
 
     // Page Delay
     float delay_last_vals[3] = {-999.0f, -999.0f, -999.0f};
@@ -143,7 +163,6 @@ struct UiState {
     uint32_t mod_last_gen = 0;
 
     // Page Config
-    bool cfg_has_modules = false;
     int cfg_last_ir_idx = -1;
     bool cfg_last_ir_active = false;
 
@@ -211,6 +230,11 @@ struct UiState {
     char keypad_last_val[16] = "";
     int keypad_last_hl = -1;
     PageId keypad_return_page = PageId::Main;
+    uint16_t keypad_ctrl_id = 0;
+    uint16_t keypad_ctrl_id2 = 0;  // voie liée (0 = aucune)
+    float keypad_min = 0.0f;
+    float keypad_max = 0.0f;
+    float keypad_step = 0.5f;
 
     // AzertyKeyboard
     char azerty_text[32] = "";
@@ -295,8 +319,6 @@ void draw_icon_button(St7796Spi &tft, const UiTheme &theme, const Rect &r,
 void draw_toggle_switch(St7796Spi &tft, const UiTheme &theme, int16_t x, int16_t y, bool state);
 void draw_slider(St7796Spi &tft, const UiTheme &theme, const Rect &r,
                  float value, float min_v, float max_v);
-void draw_eq_mini_curve(St7796Spi &tft, const UiTheme &theme, const Rect &r,
-                        const cfg::AppConfig &cfg, uint8_t selected_band);
 
 // Pages Main & Audio (pages_main_audio.cpp)
 void page_init_begin(St7796Spi &tft, const UiTheme &theme, UiState &s);
@@ -309,19 +331,19 @@ bool page_main_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
 void page_eq_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 void page_eq_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 bool page_eq_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
+/** @brief Règle le paramètre sélectionné de la bande courante (0 = bande suivante). */
+void eq_adjust(UiState &s, const UiServices &svc, int dir);
 
 void page_delay_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 void page_delay_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
-bool page_delay_touch(int16_t x, int16_t y, St7796Spi &tft, const UiTheme &theme,
-                      UiState &s, const UiServices &svc);
+bool page_delay_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
 
 void page_avol_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 void page_avol_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 bool page_avol_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
 /** @brief Règle le volume analogique de l'emplacement `slot` (et l'autre voie si liées). */
 void avol_adjust(UiState &s, const UiServices &svc, int slot, float delta_db);
-/** @brief Page « secondaire » du bouton DELAY de l'accueil : Delay si la map a des délais,
- *         sinon AnalogVolume si elle a des volumes analogiques, sinon Main. */
+/** @brief Page de l'onglet SORTIES : Delay si la map a des délais, sinon AnalogVolume, sinon Main. */
 PageId delay_or_volume_page();
 
 // Page Modules (pages_modules.cpp)
@@ -335,7 +357,7 @@ void modules_select(UiState &s, const UiServices &svc, int dir);
 
 // Pages Config & Diagnostics (pages_config_diag.cpp)
 void page_config_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
-void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s);
+void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 bool page_config_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, int64_t now_ms);
 void open_config_submenu_by_index(int idx, UiState &s, const UiServices &svc);
 
@@ -344,10 +366,10 @@ void page_amp_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiS
                      int64_t now_ms);
 bool page_amp_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
 
-void page_registers_begin(St7796Spi &tft, const UiTheme &theme, UiState &s);
+void page_registers_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 void page_registers_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                            const UiServices &svc, int64_t now_ms);
-bool page_registers_touch(int16_t x, int16_t y, UiState &s);
+bool page_registers_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
 
 void page_lcdcfg_begin(St7796Spi &tft, const UiTheme &theme, UiState &s,
                        const UiServices &svc, int64_t now_ms);
@@ -358,11 +380,23 @@ void page_btinfo_begin(St7796Spi &tft, const UiTheme &theme, UiState &s,
                        const UiServices &svc, int64_t now_ms);
 void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                         const UiServices &svc, int64_t now_ms);
-bool page_btinfo_touch(int16_t x, int16_t y, UiState &s);
+bool page_btinfo_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
+void btinfo_edit_name(UiState &s, const UiServices &svc);
 
-void page_general_begin(St7796Spi &tft, const UiTheme &theme, UiState &s);
+void page_general_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 void page_general_update(St7796Spi &tft, const UiTheme &theme, UiState &s);
-bool page_general_touch(int16_t x, int16_t y, St7796Spi &tft, const UiTheme &theme, UiState &s);
+bool page_general_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
+
+// Molette, bouton et télécommande (ui_input.cpp, TFT)
+void reset_focus_for_page(PageId page, UiState &s, int64_t now_ms);
+void cycle_parameter(int dir, PageId page, UiState &s, const UiServices &svc);
+void handle_encoder_tft(int32_t raw_delta, int32_t accel_delta, PageId page, UiState &s, const UiServices &svc);
+void handle_ir_tft(const input::IrEvent &ir, PageId page, UiState &s, const UiServices &svc, int64_t now_ms);
+void adjust_amp_field(int field, int delta, const UiServices &svc);
+void adjust_lcd_field(int field, int delta, UiState &s, const UiServices &svc);
+void lcd_toggle_theme(UiState &s, const UiServices &svc);
+void general_toggle(UiState &s);
+void modules_ok(UiState &s, const UiServices &svc);
 
 // Pages Calibration & Claviers (pages_calib_keyboards.cpp)
 void page_calib_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiDrivers &drv);
@@ -380,6 +414,8 @@ void keypad_adjust_encoder(int32_t steps, UiState &s);
 void page_azerty_begin(St7796Spi &tft, const UiTheme &theme, UiState &s);
 void page_azerty_update(St7796Spi &tft, const UiTheme &theme, UiState &s);
 bool page_azerty_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
+/** @brief Télécommande : ▲▼◀▶ déplacent la touche choisie, OK la saisit. */
+void azerty_ir(UiState &s, const UiServices &svc, int ud, int lr, bool ok);
 
 #if defined(CONFIG_DSPROAMP_HW_LCD_2X16)
 void lcd2x16_render_tick(Lcd16x2Pcf8574 &lcd, UiState &s, const UiServices &svc, int64_t now_ms);

@@ -134,14 +134,16 @@ private:
 
     void free_staging();
     void free_ram_map();
+    /** @brief Map reçue (en flash, slot staging_slot_) ; nullptr si aucune. */
+    const uint8_t *staging_data() const;
+    /** @brief Map d'essai active (origine Ram, en flash, slot ram_slot_) ; nullptr si effacée. */
+    const uint8_t *ram_map_data() const;
     void set_active_builtin();
     void set_active_ddmp(MapOrigin origin, const ddmp::DdmpHeader &hdr, size_t total_len,
                          uint32_t seq, const uint8_t *buf);
 
     /** @brief Lit `len` octets de la map active (usine embarquée, flash ou RAM). */
     esp_err_t read_active_bytes(size_t offset, uint8_t *out, size_t len) const;
-    /** @brief Copie la map active dans un buffer alloué. */
-    uint8_t *copy_active_map(size_t &out_len) const;
     uint32_t shadow_crc32() const;
 
     esp_err_t handle_dspmap(const char *arg, char *reply_buf, size_t reply_buf_sz);
@@ -168,8 +170,12 @@ private:
     EventFn event_cb_ = nullptr;
     void *event_ctx_ = nullptr;
 
-    // Tampon de réception d'une map (alloué dynamiquement, max 32768 o)
-    uint8_t *staging_buf_ = nullptr;
+    // Réception d'une map : écrite directement dans un slot flash libre (aucun tampon en RAM,
+    // seul l'en-tête de 64 octets est gardé ici car ses champs seq / CRC restent effacés en flash)
+    bool staging_open_ = false;
+    bool staging_committed_ = false;  // enregistrée par DSPMAP:SAVE avant DSPMAP:LOAD
+    size_t staging_slot_ = 0;
+    uint8_t staging_hdr_raw_[ddmp::kHeaderSize] = {};
     size_t expected_len_ = 0;
     uint32_t expected_crc32_ = 0;
     size_t received_len_ = 0;
@@ -196,8 +202,6 @@ private:
     bool ctrl_dirty_ = false;
     int64_t ctrl_dirty_since_ms_ = 0;
     mutable SemaphoreHandle_t ctrl_mutex_ = nullptr;
-    // Sérialise apply_all_controls (tampon statique des mots de contrôles multi-mots)
-    SemaphoreHandle_t apply_mutex_ = nullptr;
     std::atomic<uint32_t> ctrl_gen_{0};
 
     // Entrée physique (0..3) -> entrée du sélecteur DSP (HmiSource.mux_index de la map)
@@ -205,7 +209,11 @@ private:
 
     // Map active
     MapOrigin active_origin_ = MapOrigin::Builtin;
-    uint8_t *ram_map_ = nullptr;      // map chargée en RAM (LOAD sans SAVE)
+    // Map d'essai (LOAD sans SAVE) : reste dans son slot flash, non enregistrée (pas de seq)
+    bool ram_map_valid_ = false;
+    size_t ram_slot_ = 0;
+    uint8_t ram_hdr_raw_[ddmp::kHeaderSize] = {};
+    uint32_t active_prog_digest_ = 0;  // programme DSP de la map active (DSPMAP:UPDATE)
     size_t flash_slot_offset_ = 0;    // slot flash de la map active (origine Flash)
     char active_name_[32] = "Duodeca Factory";
     uint32_t active_payload_crc32_ = 0;

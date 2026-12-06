@@ -46,6 +46,8 @@ struct IrEvent {
     IrButton button = IrButton::None;
     uint32_t raw_code = 0;
     bool is_repeat = false;
+    uint16_t repeat_count = 0;  // trames de répétition reçues depuis l'appui (accélération)
+    bool long_press = false;    // Menu maintenu (~0,8 s) ; Menu bref : envoyé au relâchement
 };
 
 struct InputEvent {
@@ -162,7 +164,8 @@ private:
     IrButton last_valid_button_ = IrButton::None;
     int64_t last_button_ms_ = 0;
     int64_t last_rx_activity_ms_ = 0;
-    uint8_t repeat_count_ = 0;
+    uint16_t repeat_count_ = 0;
+    bool menu_pending_ = false;  // Menu reçu : court ou long selon la suite des répétitions
 #endif
 };
 

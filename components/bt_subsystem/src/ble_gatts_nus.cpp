@@ -135,16 +135,8 @@ std::atomic<uint8_t> s_adv_cfg_mask{0};
 SemaphoreHandle_t s_ble_tx_mutex = nullptr;
 char s_ble_name[32] = CONFIG_DSPROAMP_BT_DEFAULT_NAME;
 
-char s_ble_rx_line[124] = {};
-size_t s_ble_rx_len = 0;
-
-void flush_ble_rx_line() {
-    if (s_ble_rx_len > 0) {
-        s_ble_rx_line[s_ble_rx_len] = '\0';
-        detail::enqueue_command(protocol::CommandChannel::BleNus, s_ble_rx_line, s_ble_rx_len);
-        s_ble_rx_len = 0;
-    }
-}
+// Réassemblage des lignes reçues (ligne trop longue ignorée puis signalée, jamais exécutée)
+protocol::LineAssembler s_ble_rx{};
 
 esp_ble_adv_params_t s_adv_params = []() {
     esp_ble_adv_params_t p{};
@@ -293,7 +285,7 @@ void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
             s_ble_notify_enabled.store(false);
             s_ble_congested.store(false);
             s_ble_mtu.store(23);
-            s_ble_rx_len = 0;
+            s_ble_rx.reset();
 
             // Intervalle 50-80 ms + slave latency 4 pour zero perturbation audio A2DP
             esp_ble_conn_update_params_t conn_params{};
@@ -316,7 +308,7 @@ void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
             s_ble_notify_enabled.store(false);
             s_ble_congested.store(false);
             s_ble_mtu.store(23);
-            s_ble_rx_len = 0;
+            s_ble_rx.reset();
             ESP_LOGI(kTag, "Client BLE deconnecte (reason=0x%x)",
                      static_cast<unsigned>(param->disconnect.reason));
             start_adv_if_idle();
@@ -338,17 +330,12 @@ void gatts_cb(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
                 } else if (param->write.handle == s_handles[IDX_CHAR_RX_VAL] &&
                            param->write.len > 0) {
                     // Réassemblage par ligne (\n / \r) pour supporter les paquets fragmentés (MTU 23..256)
-                    for (uint16_t i = 0; i < param->write.len; ++i) {
-                        const char ch = static_cast<char>(param->write.value[i]);
-                        if (ch == '\n' || ch == '\r') {
-                            flush_ble_rx_line();
-                        } else if (ch != '\0') {
-                            s_ble_rx_line[s_ble_rx_len++] = ch;
-                            if (s_ble_rx_len >= sizeof(s_ble_rx_line) - 1) {
-                                flush_ble_rx_line();
-                            }
-                        }
-                    }
+                    s_ble_rx.feed(
+                        reinterpret_cast<const char *>(param->write.value), param->write.len,
+                        [](const char *line, size_t len) {
+                            detail::enqueue_command(protocol::CommandChannel::BleNus, line, len);
+                        },
+                        []() { detail::enqueue_line_too_long(protocol::CommandChannel::BleNus); });
                 }
             }
             break;

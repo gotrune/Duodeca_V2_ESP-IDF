@@ -29,10 +29,15 @@ enum class CtrlFamily : uint8_t {
     Index = 3,    // entier 0..N-1
     DelayMs = 4,  // ms -> échantillons (fs courante), borné par la limite du bloc
     FilterFreq = 5,  // Hz -> coefficients du filtre recalculés (fs courante), plusieurs mots
+    CompThreshold = 6,  // seuil dB -> table de 34 mots du compresseur RMS (ratio dans l'extra)
 };
 
-/** Mots Parameter RAM au plus pour un contrôle (filtre d'ordre 12 : 30). */
-inline constexpr size_t kCtrlMaxWords = filt::kMaxFilterWords;
+/** Mots de la table du compresseur RMS MonoAlg (-90 .. +9 dB, pas de 3 dB). */
+inline constexpr size_t kCompLutWords = 34;
+
+/** Mots Parameter RAM au plus pour un contrôle (table du compresseur : 34, filtre d'ordre 12 : 30). */
+inline constexpr size_t kCtrlMaxWords = 40;
+static_assert(kCtrlMaxWords >= filt::kMaxFilterWords && kCtrlMaxWords >= kCompLutWords, "kCtrlMaxWords");
 
 enum class CtrlBoolEnc : uint8_t {
     Fixed523 = 0,
@@ -59,6 +64,7 @@ struct CtrlItem {
     bool bool_inverted = false;
     uint16_t delay_limit = 0;
     filt::FilterSpec filter{};
+    float comp_ratio = 1.0f;  // CompThreshold
 
     float clamp(float v) const;
 };

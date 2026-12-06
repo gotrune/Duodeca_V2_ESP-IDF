@@ -1,4 +1,5 @@
 #include "ui_internal.hpp"
+#include "dspmap_service.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -170,10 +171,19 @@ void keypad_draw_display(St7796Spi &tft, const UiTheme &theme, const UiState &s)
 }
 
 void apply_keypad_result(UiState &s, const UiServices &svc) {
+    const float val = (s.keypad_val[0] != '\0') ? std::strtof(s.keypad_val, nullptr) : 0.0f;
+    if (s.keypad_target == KeypadTarget::Ctrl) {
+        if (svc.dsp_map != nullptr) {
+            svc.dsp_map->ctrl_set(s.keypad_ctrl_id, val);  // borné par le service
+            if (s.keypad_ctrl_id2 != 0) {
+                svc.dsp_map->ctrl_set(s.keypad_ctrl_id2, val);
+            }
+        }
+        return;
+    }
     if (svc.audio == nullptr) {
         return;
     }
-    const float val = (s.keypad_val[0] != '\0') ? std::strtof(s.keypad_val, nullptr) : 0.0f;
     snapshot_config(svc, s.scratch_cfg);
     const cfg::AppConfig &cfg = s.scratch_cfg;
 
@@ -209,6 +219,7 @@ void apply_keypad_result(UiState &s, const UiServices &svc) {
             }
             break;
         case KeypadTarget::None:
+        case KeypadTarget::Ctrl:
         default:
             break;
     }
@@ -474,6 +485,10 @@ void keypad_adjust_encoder(int32_t steps, UiState &s) {
             cur = std::clamp(cur + 0.5f * static_cast<float>(steps), -24.0f, 24.0f);
             std::snprintf(s.keypad_val, sizeof(s.keypad_val), "%.1f", static_cast<double>(cur));
             break;
+        case KeypadTarget::Ctrl:
+            cur = std::clamp(cur + s.keypad_step * static_cast<float>(steps), s.keypad_min, s.keypad_max);
+            std::snprintf(s.keypad_val, sizeof(s.keypad_val), "%.1f", static_cast<double>(cur));
+            break;
         case KeypadTarget::Volume:
         default:
             cur = std::clamp(cur + 0.5f * static_cast<float>(steps), -100.0f, 24.0f);
@@ -495,41 +510,85 @@ bool page_keypad_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) 
 // =============================================================================
 // Page AzertyKeyboard
 // =============================================================================
+namespace {
+
+void draw_azerty_key(St7796Spi &tft, const UiTheme &theme, const AzertyKey &k, bool focus) {
+    uint16_t key_col = theme.bg_surface;
+    uint16_t txt_col = theme.text_primary;
+    switch (k.type) {
+        case 2: key_col = theme.accent_primary; txt_col = kColorBlack; break;
+        case 3: key_col = theme.accent_warning; txt_col = kColorBlack; break;
+        case 4: key_col = theme.accent_success; txt_col = kColorBlack; break;
+        case 5: key_col = theme.accent_error; txt_col = kColorBlack; break;
+        default: break;
+    }
+    tft.fill_round_rect(k.rect.x, k.rect.y, k.rect.w, k.rect.h, 8, key_col);
+    tft.draw_round_rect(k.rect.x, k.rect.y, k.rect.w, k.rect.h, 8, focus ? kColorAccentOrange : theme.border);
+    if (focus) {
+        tft.draw_round_rect(k.rect.x + 1, k.rect.y + 1, k.rect.w - 2, k.rect.h - 2, 7, kColorAccentOrange);
+    }
+    tft.draw_text(k.text, k.rect.center_x(), k.rect.center_y(), 2, txt_col, key_col, TextDatum::MiddleCenter);
+}
+
+void azerty_press(const AzertyKey &key, UiState &s, const UiServices &svc) {
+    const size_t len = std::strlen(s.azerty_text);
+    switch (key.type) {
+        case 0:
+        case 1:
+            if (len < s.azerty_max_len) {
+                std::strncat(s.azerty_text, key.text, sizeof(s.azerty_text) - len - 1);
+            }
+            break;
+        case 2:
+            if (len < s.azerty_max_len) {
+                std::strncat(s.azerty_text, " ", sizeof(s.azerty_text) - len - 1);
+            }
+            break;
+        case 3:
+            if (len > 0) {
+                s.azerty_text[len - 1] = '\0';
+            }
+            break;
+        case 4:  // VALIDER
+            if (s.azerty_text[0] != '\0' && std::strcmp(s.azerty_text, s.azerty_orig_text) != 0) {
+                if (svc.config != nullptr) {
+                    SemaphoreHandle_t mtx = svc.config->mutex();
+                    if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+                        std::snprintf(svc.config->config().bt_name, sizeof(svc.config->config().bt_name), "%s",
+                                      s.azerty_text);
+                        svc.config->mark_dirty(cfg::SaveMask::BtName);
+                        if (mtx != nullptr) {
+                            xSemaphoreGive(mtx);
+                        }
+                    }
+                }
+                if (svc.bt != nullptr) {
+                    svc.bt->restart_with_name(s.azerty_text);
+                }
+            }
+            request_page(s, PageId::BluetoothInfo);
+            break;
+        case 5:  // ANNULER
+            request_page(s, PageId::BluetoothInfo);
+            break;
+        default:
+            break;
+    }
+}
+
+}  // namespace
+
 void page_azerty_begin(St7796Spi &tft, const UiTheme &theme, UiState &s) {
     tft.fill_screen(theme.bg_deep);
     azerty_draw_text_box(tft, theme, s);
     std::snprintf(s.azerty_last_text, sizeof(s.azerty_last_text), "%s", s.azerty_text);
-
+    s.azerty_sel = std::clamp(s.azerty_sel, 0, kAzertyNumKeys - 1);
     AzertyKey keys[kAzertyNumKeys];
     build_azerty_layout(keys);
     for (int i = 0; i < kAzertyNumKeys; ++i) {
-        uint16_t key_col = theme.bg_surface;
-        uint16_t txt_col = theme.text_primary;
-        switch (keys[i].type) {
-            case 2:
-                key_col = theme.accent_primary;
-                txt_col = kColorBlack;
-                break;
-            case 3:
-                key_col = theme.accent_warning;
-                txt_col = kColorBlack;
-                break;
-            case 4:
-                key_col = theme.accent_success;
-                txt_col = kColorBlack;
-                break;
-            case 5:
-                key_col = theme.accent_error;
-                txt_col = kColorBlack;
-                break;
-            default:
-                break;
-        }
-        tft.fill_round_rect(keys[i].rect.x, keys[i].rect.y, keys[i].rect.w, keys[i].rect.h, 8, key_col);
-        tft.draw_round_rect(keys[i].rect.x, keys[i].rect.y, keys[i].rect.w, keys[i].rect.h, 8, theme.border);
-        tft.draw_text(keys[i].text, keys[i].rect.center_x(), keys[i].rect.center_y(), 2,
-                      txt_col, key_col, TextDatum::MiddleCenter);
+        draw_azerty_key(tft, theme, keys[i], i == s.azerty_sel);
     }
+    s.azerty_last_sel = s.azerty_sel;
 }
 
 void page_azerty_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
@@ -537,62 +596,66 @@ void page_azerty_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
         azerty_draw_text_box(tft, theme, s);
         std::snprintf(s.azerty_last_text, sizeof(s.azerty_last_text), "%s", s.azerty_text);
     }
+    if (s.azerty_sel != s.azerty_last_sel) {
+        AzertyKey keys[kAzertyNumKeys];
+        build_azerty_layout(keys);
+        if (s.azerty_last_sel >= 0 && s.azerty_last_sel < kAzertyNumKeys) {
+            draw_azerty_key(tft, theme, keys[s.azerty_last_sel], false);
+        }
+        draw_azerty_key(tft, theme, keys[s.azerty_sel], true);
+        s.azerty_last_sel = s.azerty_sel;
+    }
+}
+
+void azerty_ir(UiState &s, const UiServices &svc, int ud, int lr, bool ok) {
+    AzertyKey keys[kAzertyNumKeys];
+    build_azerty_layout(keys);
+    const int cur = std::clamp(s.azerty_sel, 0, kAzertyNumKeys - 1);
+    if (ok) {
+        azerty_press(keys[cur], s, svc);
+        return;
+    }
+    const AzertyKey &k = keys[cur];
+    if (lr != 0) {  // touche voisine de la même rangée (boucle)
+        int first = cur;
+        int last = cur;
+        while (first > 0 && keys[first - 1].rect.y == k.rect.y) --first;
+        while (last < kAzertyNumKeys - 1 && keys[last + 1].rect.y == k.rect.y) ++last;
+        const int n = last - first + 1;
+        s.azerty_sel = first + ((cur - first + lr) % n + n) % n;
+        return;
+    }
+    if (ud != 0) {  // rangée voisine (boucle), touche la plus proche horizontalement
+        int16_t rows[8];
+        int nrows = 0;
+        for (const AzertyKey &q : keys) {
+            if (nrows == 0 || rows[nrows - 1] != q.rect.y) rows[nrows++] = q.rect.y;
+        }
+        int r = 0;
+        while (rows[r] != k.rect.y) ++r;
+        const int16_t target_y = rows[((r + ud) % nrows + nrows) % nrows];
+        int best = cur;
+        int best_d = 1 << 30;
+        for (int i = 0; i < kAzertyNumKeys; ++i) {
+            const int d = std::abs(keys[i].rect.center_x() - k.rect.center_x());
+            if (keys[i].rect.y == target_y && d < best_d) {
+                best = i;
+                best_d = d;
+            }
+        }
+        s.azerty_sel = best;
+    }
 }
 
 bool page_azerty_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
     AzertyKey keys[kAzertyNumKeys];
     build_azerty_layout(keys);
-
     for (int i = 0; i < kAzertyNumKeys; ++i) {
-        if (!keys[i].rect.contains(x, y)) {
-            continue;
+        if (keys[i].rect.contains(x, y)) {
+            s.azerty_sel = i;
+            azerty_press(keys[i], s, svc);
+            return true;
         }
-        const size_t len = std::strlen(s.azerty_text);
-        switch (keys[i].type) {
-            case 0:
-            case 1:
-                if (len < s.azerty_max_len) {
-                    std::strncat(s.azerty_text, keys[i].text, sizeof(s.azerty_text) - len - 1);
-                }
-                break;
-            case 2:
-                if (len < s.azerty_max_len) {
-                    std::strncat(s.azerty_text, " ", sizeof(s.azerty_text) - len - 1);
-                }
-                break;
-            case 3:
-                if (len > 0) {
-                    s.azerty_text[len - 1] = '\0';
-                }
-                break;
-            case 4:  // VALIDER
-                if (s.azerty_text[0] != '\0' &&
-                    std::strcmp(s.azerty_text, s.azerty_orig_text) != 0) {
-                    if (svc.config != nullptr) {
-                        SemaphoreHandle_t mtx = svc.config->mutex();
-                        if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-                            std::snprintf(svc.config->config().bt_name,
-                                          sizeof(svc.config->config().bt_name),
-                                          "%s", s.azerty_text);
-                            svc.config->mark_dirty(cfg::SaveMask::BtName);
-                            if (mtx != nullptr) {
-                                xSemaphoreGive(mtx);
-                            }
-                        }
-                    }
-                    if (svc.bt != nullptr) {
-                        svc.bt->restart_with_name(s.azerty_text);
-                    }
-                }
-                request_page(s, PageId::Config);
-                break;
-            case 5:  // ANNULER
-                request_page(s, PageId::Config);
-                break;
-            default:
-                break;
-        }
-        return true;
     }
     return false;
 }

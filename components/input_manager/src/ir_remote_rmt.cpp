@@ -232,6 +232,17 @@ bool IrRemoteRmt::poll(IrEvent &out_event) {
         return false;
     }
 
+    // Menu : appui bref décidé quand les répétitions s'arrêtent, appui long après ~0,8 s
+    constexpr int64_t kMenuReleaseMs = 200;
+    constexpr uint16_t kMenuLongRepeats = 7;
+    if (menu_pending_ && (esp_timer_get_time() / 1000 - last_rx_activity_ms_) > kMenuReleaseMs) {
+        menu_pending_ = false;
+        out_event = IrEvent{};
+        out_event.button = IrButton::Menu;
+        out_event.raw_code = last_valid_code_;
+        return true;
+    }
+
     rmt_rx_done_event_data_t evt = {};
     if (xQueueReceive(rx_queue_, &evt, 0) != pdTRUE) {
         return false;
@@ -252,12 +263,26 @@ bool IrRemoteRmt::poll(IrEvent &out_event) {
     if (res == NecParseResult::Repeat) {
         if (last_valid_code_ != 0 && (now_ms - last_rx_activity_ms_) <= 600) {
             last_rx_activity_ms_ = now_ms;
-            if (last_valid_button_ == IrButton::Up || last_valid_button_ == IrButton::Down) {
+            if (repeat_count_ < 0xFFFF) {
                 ++repeat_count_;
-                if (repeat_count_ >= 4) {
+            }
+            if (last_valid_button_ == IrButton::Menu) {
+                if (menu_pending_ && repeat_count_ >= kMenuLongRepeats) {
+                    menu_pending_ = false;
+                    out_event = IrEvent{};
+                    out_event.button = IrButton::Menu;
+                    out_event.raw_code = last_valid_code_;
+                    out_event.long_press = true;
+                    return true;
+                }
+            } else if (last_valid_button_ == IrButton::Up || last_valid_button_ == IrButton::Down ||
+                       last_valid_button_ == IrButton::Left || last_valid_button_ == IrButton::Right) {
+                if (repeat_count_ >= 4) {  // ~0,5 s avant la répétition
+                    out_event = IrEvent{};
                     out_event.button = last_valid_button_;
                     out_event.raw_code = last_valid_code_;
                     out_event.is_repeat = true;
+                    out_event.repeat_count = repeat_count_;
                     return true;
                 }
             }
@@ -296,7 +321,12 @@ bool IrRemoteRmt::poll(IrEvent &out_event) {
     last_valid_code_ = effective_code;
     last_valid_button_ = btn;
     repeat_count_ = 0;
+    menu_pending_ = (btn == IrButton::Menu);
+    if (menu_pending_) {
+        return false;  // décidé plus tard (bref / long)
+    }
 
+    out_event = IrEvent{};
     out_event.button = btn;
     out_event.raw_code = raw_code;
     out_event.is_repeat = false;

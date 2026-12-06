@@ -44,7 +44,9 @@ enum class PageId : uint8_t {
     NumericKeypad = 11,
     AzertyKeyboard = 12,
     AnalogVolume = 13,  // volumes analogiques DSP (rôles VOL_ANALOG_L/R de la map)
-    Modules = 14,       // blocs exposés par la map (enregistrement CTRL)
+    Modules = 14,       // autres blocs exposés par la map (enregistrement CTRL)
+    Filters = 15,       // passe-haut / passe-bas des sorties (rôles 13..18)
+    Comp = 16,          // compresseurs de la map
 };
 
 enum class ThemeId : uint8_t {
@@ -252,7 +254,7 @@ struct UiStats {
 struct UiState;
 
 /**
- * @brief Façade principale de l'interface homme-machine (15 pages TFT ou 10 menus LCD 16x2)
+ * @brief Façade principale de l'interface homme-machine (17 pages TFT ou 10 menus LCD 16x2)
  *        avec tâche dédiée FreeRTOS Core 1 priorité 5.
  */
 class DisplayUi {

@@ -173,20 +173,46 @@ bool parse_numeric_payload(const char *s, size_t len, ParsedCommand &out_cmd) {
         return true;
     }
 
-    // Fallback espaces (compatibilité Serial.parseInt)
-    if (std::isdigit(static_cast<unsigned char>(buf[0])) || buf[0] == '-' || buf[0] == '+') {
-        long t = 0;
-        long m = 0;
-        long sel = 0;
+    // Fallback espaces (compatibilité Serial.parseInt) : "type module select valeur".
+    // Chaque jeton doit être valide en entier et la ligne entièrement consommée : une ligne
+    // mal formée ("4abc", "4.5", "4,0,0,0x") est refusée au lieu de devenir "4,0,0,0".
+    {
+        const char *tok_begin[4] = {};
+        const char *tok_end[4] = {};
+        int n_tok = 0;
+        const char *p = buf;
+        const char *const end = buf + len;
+        while (p < end) {
+            while (p < end && is_ws(*p)) {
+                ++p;
+            }
+            if (p >= end) {
+                break;
+            }
+            if (n_tok >= 4) {
+                return false;  // plus de 4 jetons
+            }
+            tok_begin[n_tok] = p;
+            while (p < end && !is_ws(*p)) {
+                ++p;
+            }
+            tok_end[n_tok++] = p;
+        }
+
+        int32_t t = 0;
+        int32_t m = 0;
+        int32_t sel = 0;
         float val = 0.0f;
-        char extra = '\0';
-        int n_parsed = std::sscanf(buf, "%ld %ld %ld %f %c", &t, &m, &sel, &val, &extra);
-        if (n_parsed >= 1) {
+        if (n_tok >= 1 &&
+            parse_int_token(tok_begin[0], tok_end[0], t) &&
+            (n_tok < 2 || parse_int_token(tok_begin[1], tok_end[1], m)) &&
+            (n_tok < 3 || parse_int_token(tok_begin[2], tok_end[2], sel)) &&
+            (n_tok < 4 || parse_float_token(tok_begin[3], tok_end[3], val))) {
             out_cmd.kind = CommandKind::NumericCsv;
-            out_cmd.type = static_cast<int32_t>(t);
-            out_cmd.module = (n_parsed >= 2) ? static_cast<int32_t>(m) : 0;
-            out_cmd.select = (n_parsed >= 3) ? static_cast<int32_t>(sel) : 0;
-            out_cmd.value = (n_parsed >= 4 && std::isfinite(val)) ? val : 0.0f;
+            out_cmd.type = t;
+            out_cmd.module = m;
+            out_cmd.select = sel;
+            out_cmd.value = val;
             return true;
         }
     }

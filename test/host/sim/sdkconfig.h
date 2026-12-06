@@ -1,0 +1,2 @@
+#pragma once
+#define CONFIG_DSPROAMP_I2S_SAMPLE_RATE 48000

@@ -12,6 +12,8 @@ BtSubsystem *active_instance();
 void set_active_instance(BtSubsystem *instance);
 
 void enqueue_command(protocol::CommandChannel channel, const char *data, size_t len);
+/** Signale au répartiteur une ligne trop longue (ignorée) : il répondra une erreur au client. */
+void enqueue_line_too_long(protocol::CommandChannel channel);
 
 void update_a2dp_connected(bool connected);
 void update_playback_state(bool playing);

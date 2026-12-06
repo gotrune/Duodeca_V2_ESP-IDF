@@ -48,6 +48,26 @@ struct RoleEntry {
     uint16_t limit = 0;  // rôles DELAY : délai max (échantillons) du tampon du bloc, 0 = 2048
 };
 
+// --- Enregistrements DDMP (types identiques à dsp_map::ddmp::RecordType et au format Python) ---
+inline constexpr size_t kDdmpHeaderSize = 64;
+inline constexpr size_t kDdmpMaxSize = 32768;
+inline constexpr uint8_t kDdmpRecWrite = 1;
+inline constexpr uint8_t kDdmpRecDelay = 2;
+inline constexpr uint8_t kDdmpRecRole = 3;
+inline constexpr uint8_t kDdmpRecMeta = 4;
+inline constexpr uint8_t kDdmpRecDesign = 5;
+inline constexpr uint8_t kDdmpRecHmi = 6;
+inline constexpr uint8_t kDdmpRecCtrl = 7;
+
+enum class DdmpCheck : uint8_t { Ok = 0, BadHeader, Truncated, BadRecord, UnknownRecord };
+
+/**
+ * @brief Vérifie en-tête et enregistrements d'une map avant tout accès au DSP (aucune écriture
+ *        partielle si la map est refusée). Les enregistrements META, DESIGN, HMI et CTRL sont
+ *        acceptés : ils servent aux applis et au service des maps, pas au DSP.
+ */
+DdmpCheck check_ddmp_records(const uint8_t *buf, size_t total_len);
+
 /** @brief Map d'usine DDMP v2 embarquée dans le firmware (générée par tools/gen_builtin_map.py). */
 const uint8_t *builtin_map_data();
 size_t builtin_map_size();
@@ -89,12 +109,14 @@ struct EqBandConfig {
     EqState state = EqState::On;
 };
 
+// Coefficients en double précision, comme la référence Python (dsp_math.compute_biquad) : la
+// conversion en 5.23 se fait sans passer par float, pour écrire les mêmes mots que l'appli compile.
 struct BiquadCoeffs {
-    float b0 = 1.0f;
-    float b1 = 0.0f;
-    float b2 = 0.0f;
-    float a1 = 0.0f;
-    float a2 = 0.0f;
+    double b0 = 1.0;
+    double b1 = 0.0;
+    double b2 = 0.0;
+    double a1 = 0.0;
+    double a2 = 0.0;
 };
 
 /**
@@ -106,8 +128,20 @@ extern const uint8_t kDspCoreConfig[2][HARDWARE_CONF_SIZE];
 /** @brief Calcule les coefficients biquad RBJ pour une bande EQ à la fréquence fs_hz. */
 BiquadCoeffs compute_biquad(const EqBandConfig &band, float sample_rate_hz);
 
-/** @brief Convertit un flottant [-16.0, +16.0) au format virgule fixe ADAU1701 5.23 signé. */
-int32_t float_to_5_23(float value);
+/**
+ * @brief Convertit une valeur [-16.0, +16.0) au format ADAU1701 5.23 sur 28 bits (masqué, comme les
+ *        mots des maps). Arrondi au pair le plus proche : identique à `fixedpoint.float_to_523`.
+ */
+int32_t float_to_5_23(double value);
+
+/** @brief Gain en dB -> mot 5.23 linéaire ; <= -120 dB : 0 (coupé). Comme `controls.encode_value`. */
+int32_t db_to_5_23(double db);
+
+/**
+ * @brief Délai en ms -> échantillons à `fs_hz`, tronqué et borné à [0, kMaxDelayTicks], comme
+ *        l'ampli de référence de l'appli (mock_transport._apply_delay).
+ */
+int32_t delay_ms_to_ticks(double ms, double fs_hz);
 
 /**
  * @brief Pilote I2C natif ESP-IDF du DSP Analog Devices ADAU1701 (0x34).

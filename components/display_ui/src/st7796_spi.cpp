@@ -1129,9 +1129,7 @@ void St7796Spi::draw_text(const char *str, int16_t x, int16_t y, uint8_t size,
                         const int16_t py = static_cast<int16_t>(row * size + sy);
                         uint16_t *dst_row = &dma_buf_[py * batch_w + base_col];
                         for (int16_t col = 0; col < 6; ++col) {
-                            const bool lit = (col < 5 && row < 7)
-                                                 ? (((glyph[col] >> row) & 0x01U) != 0U)
-                                                 : false;
+                            const bool lit = (col < 5) && (((glyph[col] >> row) & 0x01U) != 0U);
                             const uint16_t px_be = lit ? fg_be : bg_be;
                             for (int16_t sx = 0; sx < size; ++sx) {
                                 dst_row[col * size + sx] = px_be;
@@ -1158,7 +1156,7 @@ void St7796Spi::draw_text(const char *str, int16_t x, int16_t y, uint8_t size,
             for (int16_t col = 0; col < 6; ++col) {
                 const uint8_t line = (col < 5) ? glyph[col] : 0U;
                 for (int16_t row = 0; row < 8; ++row) {
-                    const bool lit = (row < 7) && (((line >> row) & 0x01U) != 0U);
+                    const bool lit = ((line >> row) & 0x01U) != 0U;
                     if (lit || fg != bg) {
                         const uint16_t c = lit ? fg : bg;
                         if (size == 1) {

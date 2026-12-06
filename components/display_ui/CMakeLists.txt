@@ -5,12 +5,15 @@ idf_component_register(
         "src/lcd16x2_pcf8574.cpp"
         "src/ui_theme.cpp"
         "src/ui_components.cpp"
+        "src/ui_widgets.cpp"
         "src/display_ui.cpp"
+        "src/ui_input.cpp"
         "src/ui_map_view.cpp"
         "src/ui_pages/pages_main_audio.cpp"
         "src/ui_pages/pages_config_diag.cpp"
         "src/ui_pages/pages_calib_keyboards.cpp"
         "src/ui_pages/pages_modules.cpp"
+        "src/ui_pages/pages_dsp.cpp"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS

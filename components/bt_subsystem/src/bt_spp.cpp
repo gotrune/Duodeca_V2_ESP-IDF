@@ -19,16 +19,8 @@ std::atomic<bool> s_spp_connected{false};
 std::atomic<bool> s_spp_congested{false};
 std::atomic<uint32_t> s_spp_handle{0};
 
-char s_rx_line[124] = {};
-size_t s_rx_len = 0;
-
-void flush_rx_line() {
-    if (s_rx_len > 0) {
-        s_rx_line[s_rx_len] = '\0';
-        detail::enqueue_command(protocol::CommandChannel::BtSpp, s_rx_line, s_rx_len);
-        s_rx_len = 0;
-    }
-}
+// Réassemblage des lignes reçues (ligne trop longue ignorée puis signalée, jamais exécutée)
+protocol::LineAssembler s_rx{};
 
 void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
     switch (event) {
@@ -56,7 +48,7 @@ void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
                 s_spp_handle.store(param->srv_open.handle);
                 s_spp_connected.store(true);
                 s_spp_congested.store(false);
-                s_rx_len = 0;
+                s_rx.reset();
                 ESP_LOGI(kTag, "Client SPP connecte (handle=%lu, %02X:%02X:%02X:%02X:%02X:%02X)",
                          static_cast<unsigned long>(param->srv_open.handle),
                          param->srv_open.rem_bda[0], param->srv_open.rem_bda[1],
@@ -70,24 +62,19 @@ void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param) {
                 s_spp_connected.store(false);
                 s_spp_handle.store(0);
                 s_spp_congested.store(false);
-                s_rx_len = 0;
+                s_rx.reset();
                 ESP_LOGI(kTag, "Client SPP deconnecte");
             }
             break;
 
         case ESP_SPP_DATA_IND_EVT:
             if (param->data_ind.data != nullptr && param->data_ind.len > 0) {
-                for (uint16_t i = 0; i < param->data_ind.len; ++i) {
-                    const char ch = static_cast<char>(param->data_ind.data[i]);
-                    if (ch == '\n' || ch == '\r') {
-                        flush_rx_line();
-                    } else if (ch != '\0') {
-                        s_rx_line[s_rx_len++] = ch;
-                        if (s_rx_len >= sizeof(s_rx_line) - 1) {
-                            flush_rx_line();
-                        }
-                    }
-                }
+                s_rx.feed(
+                    reinterpret_cast<const char *>(param->data_ind.data), param->data_ind.len,
+                    [](const char *line, size_t len) {
+                        detail::enqueue_command(protocol::CommandChannel::BtSpp, line, len);
+                    },
+                    []() { detail::enqueue_line_too_long(protocol::CommandChannel::BtSpp); });
             }
             break;
 
@@ -117,7 +104,7 @@ esp_err_t spp_init() {
     s_spp_connected.store(false);
     s_spp_congested.store(false);
     s_spp_handle.store(0);
-    s_rx_len = 0;
+    s_rx.reset();
 
     esp_err_t err = esp_spp_register_callback(spp_cb);
     if (err != ESP_OK) {

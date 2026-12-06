@@ -416,6 +416,18 @@ void set_active_instance(BtSubsystem *instance) {
     s_active = instance;
 }
 
+void enqueue_line_too_long(protocol::CommandChannel channel) {
+    if (s_active == nullptr || s_active->command_queue() == nullptr) {
+        return;
+    }
+    protocol::CommandMessage msg{};
+    msg.source_channel = channel;
+    msg.line_too_long = true;
+    if (xQueueSend(s_active->command_queue(), &msg, 0) != pdTRUE) {
+        ESP_LOGW(kTag, "File de commandes pleine : erreur 'ligne trop longue' non signalee");
+    }
+}
+
 void enqueue_command(protocol::CommandChannel channel, const char *data, size_t len) {
     if (s_active == nullptr || data == nullptr || len == 0) {
         return;

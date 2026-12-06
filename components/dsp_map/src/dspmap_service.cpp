@@ -170,10 +170,8 @@ DspMapService::~DspMapService() {
 }
 
 void DspMapService::free_staging() {
-    if (staging_buf_ != nullptr) {
-        std::free(staging_buf_);
-        staging_buf_ = nullptr;
-    }
+    staging_open_ = false;
+    staging_committed_ = false;
     expected_len_ = 0;
     expected_crc32_ = 0;
     received_len_ = 0;
@@ -187,10 +185,15 @@ void DspMapService::free_staging() {
 }
 
 void DspMapService::free_ram_map() {
-    if (ram_map_ != nullptr) {
-        std::free(ram_map_);
-        ram_map_ = nullptr;
-    }
+    ram_map_valid_ = false;
+}
+
+const uint8_t *DspMapService::staging_data() const {
+    return staging_open_ ? store_.slot_data(staging_slot_) : nullptr;
+}
+
+const uint8_t *DspMapService::ram_map_data() const {
+    return ram_map_valid_ ? store_.slot_data(ram_slot_) : nullptr;
 }
 
 void DspMapService::set_active_builtin() {
@@ -206,6 +209,7 @@ void DspMapService::set_active_builtin() {
         active_roles_ = hdr.role_count;
         active_version_ = hdr.version;
         active_meta_ = ddmp::read_meta(buf, len);
+        active_prog_digest_ = ddmp::program_digest(buf, len);
         refresh_hmi(buf, len);
     } else {
         // Map embarquée absente/corrompue : image SigmaStudio historique (non relisible)
@@ -215,6 +219,7 @@ void DspMapService::set_active_builtin() {
         active_roles_ = static_cast<uint16_t>((dsp_ != nullptr) ? dsp_->role_count() : 24);
         active_version_ = 1;
         active_meta_ = ddmp::DdmpMeta{};
+        active_prog_digest_ = 0;
         refresh_hmi(nullptr, 0);
     }
     active_seq_ = 0;
@@ -233,6 +238,7 @@ void DspMapService::set_active_ddmp(MapOrigin origin, const ddmp::DdmpHeader &hd
     active_roles_ = hdr.role_count;
     active_version_ = hdr.version;
     active_meta_ = (buf != nullptr) ? ddmp::read_meta(buf, total_len) : ddmp::DdmpMeta{};
+    active_prog_digest_ = (buf != nullptr) ? ddmp::program_digest(buf, total_len) : 0;
     if (buf != nullptr) {
         refresh_hmi(buf, total_len);
     }
@@ -397,9 +403,6 @@ esp_err_t DspMapService::init(dsp::Adau1701Dsp *dsp, amp::Tas5760mAmp *amps,
     if (hmi_mutex_ == nullptr) {
         hmi_mutex_ = xSemaphoreCreateMutex();
     }
-    if (apply_mutex_ == nullptr) {
-        apply_mutex_ = xSemaphoreCreateMutex();
-    }
     if (ctrl_mutex_ == nullptr) {
         ctrl_mutex_ = xSemaphoreCreateMutex();
     }
@@ -426,11 +429,13 @@ esp_err_t DspMapService::load_at_boot() {
     }
 
     if (use_flash && store_.is_ready() && flash_valid_) {
-        uint8_t *flash_buf = nullptr;
+        const uint8_t *flash_buf = nullptr;
         size_t flash_len = 0;
+        size_t flash_offset = 0;
         ddmp::DdmpHeader hdr{};
         uint16_t rec_count = 0;
-        esp_err_t read_err = store_.read_active_map(&flash_buf, flash_len, hdr, rec_count);
+        // Map lue en place dans la flash projetée : aucune allocation au démarrage
+        esp_err_t read_err = store_.map_active_slot(flash_buf, flash_len, hdr, rec_count, flash_offset);
         if (read_err == ESP_OK && flash_buf != nullptr) {
             const ddmp::DdmpMeta meta = ddmp::read_meta(flash_buf, flash_len);
             if (dsp_ != nullptr && dsp_->is_present()) {
@@ -441,8 +446,7 @@ esp_err_t DspMapService::load_at_boot() {
                     stage_ctrl(flash_buf, flash_len);
                     activate_pending_profile();
                     set_active_ddmp(MapOrigin::Flash, hdr, flash_len, hdr.seq, flash_buf);
-                    flash_slot_offset_ = active_slot.offset;
-                    std::free(flash_buf);
+                    flash_slot_offset_ = flash_offset;
                     ESP_LOGI(kTag, "Map flash active chargee ('%s', %u o, seq=%lu, roles=%u, %u instr)",
                              active_name_, static_cast<unsigned>(flash_len),
                              static_cast<unsigned long>(hdr.seq),
@@ -450,19 +454,14 @@ esp_err_t DspMapService::load_at_boot() {
                              static_cast<unsigned>(meta.instructions_used));
                     return ESP_OK;
                 }
-                std::free(flash_buf);
                 ESP_LOGW(kTag, "Echec chargement map flash vers ADAU1701 (%s) — repli usine",
                          esp_err_to_name(load_err));
             } else {
                 set_active_ddmp(MapOrigin::Flash, hdr, flash_len, hdr.seq, flash_buf);
-                flash_slot_offset_ = active_slot.offset;
-                std::free(flash_buf);
+                flash_slot_offset_ = flash_offset;
                 return ESP_ERR_NOT_FOUND;
             }
         } else {
-            if (flash_buf != nullptr) {
-                std::free(flash_buf);
-            }
             ESP_LOGW(kTag, "Slot flash DDMP invalide (%s) — repli usine",
                      esp_err_to_name(read_err));
         }
@@ -517,33 +516,22 @@ esp_err_t DspMapService::read_active_bytes(size_t offset, uint8_t *out, size_t l
             }
             std::memcpy(out, dsp::builtin_map_data() + offset, len);
             return ESP_OK;
-        case MapOrigin::Ram:
-            if (ram_map_ == nullptr) {
+        case MapOrigin::Ram: {
+            // En-tête tel que reçu (ses champs seq / CRC ne sont pas écrits en flash)
+            const uint8_t *map = ram_map_data();
+            if (map == nullptr) {
                 return ESP_ERR_NOT_FOUND;
             }
-            std::memcpy(out, ram_map_ + offset, len);
+            for (size_t i = 0; i < len; ++i) {
+                const size_t at = offset + i;
+                out[i] = (at < ddmp::kHeaderSize) ? ram_hdr_raw_[at] : map[at];
+            }
             return ESP_OK;
+        }
         case MapOrigin::Flash:
         default:
             return store_.read_slot_bytes(flash_slot_offset_, offset, out, len);
     }
-}
-
-uint8_t *DspMapService::copy_active_map(size_t &out_len) const {
-    out_len = 0;
-    if (active_len_ == 0) {
-        return nullptr;
-    }
-    uint8_t *buf = static_cast<uint8_t *>(std::malloc(active_len_));
-    if (buf == nullptr) {
-        return nullptr;
-    }
-    if (read_active_bytes(0, buf, active_len_) != ESP_OK) {
-        std::free(buf);
-        return nullptr;
-    }
-    out_len = active_len_;
-    return buf;
 }
 
 uint32_t DspMapService::shadow_crc32() const {
@@ -689,18 +677,52 @@ esp_err_t DspMapService::handle_begin(const char *arg, char *reply_buf, size_t r
     }
 
     free_staging();
-    staging_buf_ = static_cast<uint8_t *>(std::malloc(total_len));
-    if (staging_buf_ == nullptr) {
-        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,BEGIN,NO_MEM\n");
-        return ESP_ERR_NO_MEM;
+    if (!store_.is_ready()) {
+        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,BEGIN,NO_PART\n");
+        return ESP_ERR_INVALID_STATE;
     }
 
+    // La map est reçue directement dans un slot flash (aucun tampon en RAM). Slots préservés :
+    // la map enregistrée utilisée au démarrage et la map flash active.
+    bool use_flash = true;
+    if (store_.get_use_flash(use_flash) != ESP_OK) {
+        use_flash = true;
+    }
+    size_t keep_boot = DspMapStore::kNoSlot;
+    SlotInfo boot_slot{};
+    size_t boot_offset = 0;
+    if (use_flash && store_.find_active_slot(boot_slot, &boot_offset)) {
+        keep_boot = boot_offset;
+    }
+    const size_t keep_active = (active_origin_ == MapOrigin::Flash) ? flash_slot_offset_ : DspMapStore::kNoSlot;
+    const size_t slot = store_.pick_staging_slot(keep_boot, keep_active,
+                                                 ram_map_valid_ ? ram_slot_ : DspMapStore::kNoSlot);
+    if (slot == DspMapStore::kNoSlot) {
+        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,BEGIN,NO_SLOT\n");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (ram_map_valid_ && slot == ram_slot_) {
+        // Map d'essai remplacée : elle joue toujours mais n'est plus relisible (DSPMAP:READ)
+        free_ram_map();
+    }
+    const esp_err_t erase_err = store_.erase_for_staging(slot, total_len);
+    SlotInfo still_valid{};
+    flash_valid_ = store_.find_active_slot(still_valid);
+    if (erase_err != ESP_OK) {
+        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,BEGIN,%s\n", esp_err_to_name(erase_err));
+        return erase_err;
+    }
+
+    staging_slot_ = slot;
+    staging_open_ = true;
+    std::memset(staging_hdr_raw_, 0xFF, sizeof(staging_hdr_raw_));
     expected_len_ = total_len;
     expected_crc32_ = crc_val;
     transfer_active_ = true;
 
-    ESP_LOGI(kTag, "DSPMAP:BEGIN len=%lu crc=0x%08lX (heap libre=%u o)",
+    ESP_LOGI(kTag, "DSPMAP:BEGIN len=%lu crc=0x%08lX -> slot %s (heap libre=%u o)",
              static_cast<unsigned long>(total_len), static_cast<unsigned long>(crc_val),
+             (slot == kSlotAOffset) ? "A" : "B",
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)));
     std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,BEGIN,%u\n",
                   static_cast<unsigned>(kChunkMaxBytes));
@@ -708,7 +730,8 @@ esp_err_t DspMapService::handle_begin(const char *arg, char *reply_buf, size_t r
 }
 
 esp_err_t DspMapService::handle_data(const char *arg, char *reply_buf, size_t reply_buf_sz) {
-    if (!transfer_active_ || staging_buf_ == nullptr) {
+    const uint8_t *staged = staging_data();
+    if (!transfer_active_ || staged == nullptr) {
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,DATA,NO_TRANSFER\n");
         return ESP_ERR_INVALID_STATE;
     }
@@ -740,9 +763,13 @@ esp_err_t DspMapService::handle_data(const char *arg, char *reply_buf, size_t re
         return ESP_ERR_INVALID_ARG;
     }
 
-    // Idempotence exacte du chunk immédiatement précédent
-    if (has_last_chunk_ && offset == last_chunk_offset_ && chunk_len == last_chunk_len_ &&
-        std::memcmp(staging_buf_ + last_chunk_offset_, chunk, chunk_len) == 0) {
+    // Idempotence exacte du chunk immédiatement précédent (en-tête relu dans sa copie en RAM)
+    bool same_as_last = has_last_chunk_ && offset == last_chunk_offset_ && chunk_len == last_chunk_len_;
+    for (size_t i = 0; same_as_last && i < chunk_len; ++i) {
+        const size_t at = offset + i;
+        same_as_last = ((at < ddmp::kHeaderSize) ? staging_hdr_raw_[at] : staged[at]) == chunk[i];
+    }
+    if (same_as_last) {
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,DATA,%u\n",
                       static_cast<unsigned>(last_chunk_offset_ + last_chunk_len_));
         return ESP_OK;
@@ -759,7 +786,14 @@ esp_err_t DspMapService::handle_data(const char *arg, char *reply_buf, size_t re
         return ESP_ERR_INVALID_SIZE;
     }
 
-    std::memcpy(staging_buf_ + received_len_, chunk, chunk_len);
+    const esp_err_t werr = store_.write_staging(staging_slot_, received_len_, chunk, chunk_len);
+    if (werr != ESP_OK) {
+        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,DATA,%s\n", esp_err_to_name(werr));
+        return werr;
+    }
+    for (size_t i = 0; i < chunk_len && received_len_ + i < ddmp::kHeaderSize; ++i) {
+        staging_hdr_raw_[received_len_ + i] = chunk[i];
+    }
     last_chunk_offset_ = received_len_;
     last_chunk_len_ = chunk_len;
     has_last_chunk_ = true;
@@ -771,7 +805,8 @@ esp_err_t DspMapService::handle_data(const char *arg, char *reply_buf, size_t re
 }
 
 esp_err_t DspMapService::handle_end(char *reply_buf, size_t reply_buf_sz) {
-    if (staging_buf_ == nullptr || (!transfer_active_ && !staging_validated_)) {
+    const uint8_t *staged = staging_data();
+    if (staged == nullptr || (!transfer_active_ && !staging_validated_)) {
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,END,NO_TRANSFER\n");
         return ESP_ERR_INVALID_STATE;
     }
@@ -780,7 +815,8 @@ esp_err_t DspMapService::handle_end(char *reply_buf, size_t reply_buf_sz) {
         return ESP_ERR_INVALID_SIZE;
     }
 
-    const uint32_t file_crc = ddmp::crc32(staging_buf_, expected_len_);
+    uint32_t file_crc = ddmp::crc32_update(0, staging_hdr_raw_, ddmp::kHeaderSize);
+    file_crc = ddmp::crc32_update(file_crc, staged + ddmp::kHeaderSize, expected_len_ - ddmp::kHeaderSize);
     if (file_crc != expected_crc32_) {
         ESP_LOGW(kTag, "DSPMAP:END CRC mismatch (got=0x%08lX exp=0x%08lX)",
                  static_cast<unsigned long>(file_crc),
@@ -791,7 +827,8 @@ esp_err_t DspMapService::handle_end(char *reply_buf, size_t reply_buf_sz) {
 
     ddmp::DdmpHeader hdr{};
     uint16_t rec_count = 0;
-    const ddmp::ValidateError verr = ddmp::validate_ddmp(staging_buf_, expected_len_, &hdr, &rec_count);
+    const ddmp::ValidateError verr =
+        ddmp::validate_ddmp_split(staging_hdr_raw_, staged, expected_len_, &hdr, &rec_count);
     if (verr != ddmp::ValidateError::Ok) {
         ESP_LOGW(kTag, "DSPMAP:END validation echouee : %s", ddmp::validate_error_str(verr));
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,END,%s\n", ddmp::validate_error_str(verr));
@@ -799,8 +836,8 @@ esp_err_t DspMapService::handle_end(char *reply_buf, size_t reply_buf_sz) {
     }
 
     {
-        static CtrlTable check;  // hors pile (tâche du répartiteur)
-        if (!build_ctrl_table(staging_buf_, expected_len_, check)) {
+        // Table de préchargement réutilisée (reconstruite au LOAD / UPDATE) : pas de 3e table statique
+        if (!build_ctrl_table(staged, expected_len_, pending_ctrl_)) {
             ESP_LOGW(kTag, "DSPMAP:END enregistrement CTRL invalide");
             std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,END,BAD_CTRL\n");
             return ESP_ERR_INVALID_ARG;
@@ -821,7 +858,8 @@ esp_err_t DspMapService::handle_end(char *reply_buf, size_t reply_buf_sz) {
 }
 
 esp_err_t DspMapService::handle_load(char *reply_buf, size_t reply_buf_sz) {
-    if (staging_buf_ == nullptr || !staging_validated_) {
+    const uint8_t *staged = staging_data();
+    if (staged == nullptr || !staging_validated_) {
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,LOAD,NO_MAP\n");
         return ESP_ERR_INVALID_STATE;
     }
@@ -830,10 +868,10 @@ esp_err_t DspMapService::handle_load(char *reply_buf, size_t reply_buf_sz) {
         return ESP_ERR_NOT_FOUND;
     }
 
-    const ddmp::DdmpMeta meta = ddmp::read_meta(staging_buf_, expected_len_);
-    DdmpLoaderCtx ctx{dsp_, staging_buf_, expected_len_};
-    build_hmi_profile(staging_buf_, expected_len_, pending_hmi_);
-    stage_ctrl(staging_buf_, expected_len_);
+    const ddmp::DdmpMeta meta = ddmp::read_meta(staged, expected_len_);
+    DdmpLoaderCtx ctx{dsp_, staged, expected_len_};
+    build_hmi_profile(staged, expected_len_, pending_hmi_);
+    stage_ctrl(staged, expected_len_);
     esp_err_t err = ESP_OK;
     if (audio_ != nullptr) {
         err = audio_->execute_dsp_reload(loader_ddmp_cb, &ctx, false,
@@ -858,32 +896,41 @@ esp_err_t DspMapService::handle_load(char *reply_buf, size_t reply_buf_sz) {
         return err;
     }
 
-    // La map d'essai devient la map active en RAM (le tampon de réception lui est transféré)
-    free_ram_map();
-    ram_map_ = staging_buf_;
+    // La map reçue devient la map active : map d'essai (origine RAM, son slot flash n'est pas
+    // enregistré) ou, si DSPMAP:SAVE l'a déjà enregistrée, map flash active
     const size_t len = expected_len_;
     const ddmp::DdmpHeader hdr = staging_hdr_;
-    staging_buf_ = nullptr;
+    free_ram_map();
+    if (staging_committed_) {
+        ddmp::DdmpHeader saved{};
+        ddmp::parse_and_validate_header(staged, ddmp::kHeaderSize, saved);
+        set_active_ddmp(MapOrigin::Flash, saved, len, saved.seq, staged);
+        flash_slot_offset_ = staging_slot_;
+    } else {
+        ram_slot_ = staging_slot_;
+        std::memcpy(ram_hdr_raw_, staging_hdr_raw_, sizeof(ram_hdr_raw_));
+        ram_map_valid_ = true;
+        set_active_ddmp(MapOrigin::Ram, hdr, len, 0, staged);
+    }
     free_staging();
-    set_active_ddmp(MapOrigin::Ram, hdr, len, 0, ram_map_);
     apply_source_after_reload();
     std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,LOAD\n");
     return ESP_OK;
 }
 
 esp_err_t DspMapService::handle_save(char *reply_buf, size_t reply_buf_sz) {
-    uint8_t *src = nullptr;
+    size_t slot = 0;
+    const uint8_t *hdr_raw = nullptr;
     size_t len = 0;
-    ddmp::DdmpHeader hdr{};
     bool from_ram_map = false;
-    if (staging_buf_ != nullptr && staging_validated_) {
-        src = staging_buf_;
+    if (staging_data() != nullptr && staging_validated_) {
+        slot = staging_slot_;
+        hdr_raw = staging_hdr_raw_;
         len = expected_len_;
-        hdr = staging_hdr_;
-    } else if (active_origin_ == MapOrigin::Ram && ram_map_ != nullptr) {
-        src = ram_map_;
+    } else if (active_origin_ == MapOrigin::Ram && ram_map_data() != nullptr) {
+        slot = ram_slot_;
+        hdr_raw = ram_hdr_raw_;
         len = active_len_;
-        ddmp::parse_and_validate_header(src, len, hdr);
         from_ram_map = true;
     } else {
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,SAVE,NO_MAP\n");
@@ -894,11 +941,11 @@ esp_err_t DspMapService::handle_save(char *reply_buf, size_t reply_buf_sz) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    // La map est enregistrée telle que l'appli l'a construite (aucun réglage injecté) :
-    // les réglages faits depuis l'ampli restent en NVS et sont réappliqués au chargement.
+    // La map est enregistrée telle que l'appli l'a construite (aucun réglage injecté) : elle est
+    // déjà dans son slot, seuls seq et le CRC de l'en-tête sont écrits. Les réglages faits depuis
+    // l'ampli restent en NVS et sont réappliqués au chargement.
     uint32_t seq = 0;
-    size_t slot = 0;
-    esp_err_t err = store_.save_map(src, len, seq, &slot);
+    esp_err_t err = store_.commit_staging(slot, hdr_raw, seq);
     if (err != ESP_OK) {
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,SAVE,%s\n", esp_err_to_name(err));
         return err;
@@ -912,11 +959,14 @@ esp_err_t DspMapService::handle_save(char *reply_buf, size_t reply_buf_sz) {
 
     flash_valid_ = true;
     if (from_ram_map) {
+        const uint8_t *saved_buf = store_.slot_data(slot);
         ddmp::DdmpHeader saved{};
-        ddmp::parse_and_validate_header(src, len, saved);
-        set_active_ddmp(MapOrigin::Flash, saved, len, seq, src);
+        ddmp::parse_and_validate_header(saved_buf, ddmp::kHeaderSize, saved);
+        set_active_ddmp(MapOrigin::Flash, saved, len, seq, saved_buf);
         flash_slot_offset_ = slot;
         free_ram_map();
+    } else {
+        staging_committed_ = true;  // un DSPMAP:LOAD qui suit la rend map flash active
     }
 
     std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:OK,SAVE,%lu\n", static_cast<unsigned long>(seq));
@@ -1159,36 +1209,31 @@ esp_err_t DspMapService::handle_dspparam(const char *arg, char *reply_buf, size_
 // ---------------------------------------------------------------------------
 
 esp_err_t DspMapService::handle_update(char *reply_buf, size_t reply_buf_sz) {
-    if (staging_buf_ == nullptr || !staging_validated_) {
+    const uint8_t *buf = staging_data();
+    if (buf == nullptr || !staging_validated_) {
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,NO_MAP\n");
         return ESP_ERR_INVALID_STATE;
     }
-    size_t old_len = 0;
-    uint8_t *old_map = copy_active_map(old_len);
-    if (old_map == nullptr) {
-        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,%s\n",
-                      (active_len_ == 0) ? "LEGACY_MAP" : "NO_MEM");
-        return (active_len_ == 0) ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_NO_MEM;
+    if (active_len_ == 0) {
+        std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,LEGACY_MAP\n");
+        return ESP_ERR_NOT_SUPPORTED;
     }
-    const bool same = ddmp::same_dsp_program(old_map, old_len, staging_buf_, expected_len_);
-    std::free(old_map);
-    if (!same) {
+    // Empreinte mémorisée à l'activation : la map active n'est ni copiée ni relue
+    if (ddmp::program_digest(buf, expected_len_) != active_prog_digest_) {
         // Programme différent : il faut un vrai chargement (DSPMAP:LOAD), avec coupure audio
         std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,PROGRAM_DIFFERS\n");
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint8_t *buf = staging_buf_;
     const size_t len = expected_len_;
     uint32_t seq = 0;
-    size_t slot = 0;
     const bool to_ram = (active_origin_ == MapOrigin::Ram);
     if (!to_ram) {
         if (!store_.is_ready()) {
             std::snprintf(reply_buf, reply_buf_sz, "DSPMAP:ERR,UPDATE,NO_PART\n");
             return ESP_ERR_INVALID_STATE;
         }
-        esp_err_t err = store_.save_map(buf, len, seq, &slot);
+        esp_err_t err = store_.commit_staging(staging_slot_, staging_hdr_raw_, seq);
         if (err == ESP_OK) {
             err = store_.set_use_flash(true);
         }
@@ -1205,16 +1250,17 @@ esp_err_t DspMapService::handle_update(char *reply_buf, size_t reply_buf_sz) {
     }
     stage_ctrl(buf, len);
 
+    free_ram_map();
     if (to_ram) {
-        free_ram_map();
-        ram_map_ = buf;
-        staging_buf_ = nullptr;
-        set_active_ddmp(MapOrigin::Ram, staging_hdr_, len, 0, ram_map_);
+        ram_slot_ = staging_slot_;
+        std::memcpy(ram_hdr_raw_, staging_hdr_raw_, sizeof(ram_hdr_raw_));
+        ram_map_valid_ = true;
+        set_active_ddmp(MapOrigin::Ram, staging_hdr_, len, 0, buf);
     } else {
         ddmp::DdmpHeader saved{};
-        ddmp::parse_and_validate_header(buf, len, saved);
+        ddmp::parse_and_validate_header(buf, ddmp::kHeaderSize, saved);
         set_active_ddmp(MapOrigin::Flash, saved, len, seq, buf);
-        flash_slot_offset_ = slot;
+        flash_slot_offset_ = staging_slot_;
         flash_valid_ = true;
     }
     free_staging();
@@ -1319,41 +1365,37 @@ void DspMapService::apply_all_controls() {
     if (dsp_ == nullptr || !dsp_->is_present()) {
         return;
     }
-    // Copies locales : peut être appelé depuis plusieurs tâches (fs, chargement de map).
-    // Un contrôle de filtre écrit plusieurs mots (coefficients recalculés à la fs courante).
-    struct Pending {
-        uint16_t addr;
-        uint8_t n;
-        int32_t words[kCtrlMaxWords];
-    };
-    static Pending pending[kCtrlMaxItems];  // hors pile (~8 Ko) ; appels sérialisés par apply_mutex_
-    if (apply_mutex_ != nullptr) {
-        xSemaphoreTake(apply_mutex_, portMAX_DELAY);
-    }
-    size_t n = 0;
+    // Un contrôle à la fois : copie du contrôle et de sa valeur sous verrou, calcul des mots
+    // (filtre, table de compresseur : plusieurs mots, à la fs courante) et écriture hors verrou.
+    // Pas de tableau global : la mémoire reste disponible pour le tampon de réception des maps.
     const float fs = dsp_->sample_rate_hz();
-    if (ctrl_mutex_ != nullptr) {
-        xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
-    }
-    for (uint8_t i = 0; i < ctrl_.count; ++i) {
-        const size_t w = encode_ctrl_value(ctrl_.items[i], ctrl_vals_[i], fs, pending[n].words, kCtrlMaxWords);
-        if (w > 0) {
-            pending[n].addr = ctrl_.items[i].addr;
-            pending[n].n = static_cast<uint8_t>(w);
-            ++n;
+    int32_t words[kCtrlMaxWords];
+    for (uint8_t i = 0;; ++i) {
+        CtrlItem item{};
+        float value = 0.0f;
+        bool have = false;
+        if (ctrl_mutex_ != nullptr) {
+            xSemaphoreTake(ctrl_mutex_, portMAX_DELAY);
         }
-    }
-    if (ctrl_mutex_ != nullptr) {
-        xSemaphoreGive(ctrl_mutex_);
-    }
-    for (size_t k = 0; k < n; ++k) {
-        const esp_err_t err = dsp_->safeload_write(pending[k].addr, pending[k].words, pending[k].n);
+        if (i < ctrl_.count) {
+            item = ctrl_.items[i];
+            value = ctrl_vals_[i];
+            have = true;
+        }
+        if (ctrl_mutex_ != nullptr) {
+            xSemaphoreGive(ctrl_mutex_);
+        }
+        if (!have) {
+            break;
+        }
+        const size_t n = encode_ctrl_value(item, value, fs, words, kCtrlMaxWords);
+        if (n == 0) {
+            continue;
+        }
+        const esp_err_t err = dsp_->safeload_write(item.addr, words, n);
         if (err != ESP_OK) {
-            ESP_LOGW(kTag, "Controle @0x%03X non ecrit : %s", static_cast<unsigned>(pending[k].addr), esp_err_to_name(err));
+            ESP_LOGW(kTag, "Controle @0x%03X non ecrit : %s", static_cast<unsigned>(item.addr), esp_err_to_name(err));
         }
-    }
-    if (apply_mutex_ != nullptr) {
-        xSemaphoreGive(apply_mutex_);
     }
 }
 

@@ -181,7 +181,7 @@ esp_err_t CommandDispatcher::start_task(BaseType_t core_id, UBaseType_t priority
     }
 
     stop_requested_ = false;
-    uart_rx_len_ = 0;
+    uart_lines_.reset();
     if (event_queue_ == nullptr) {
         event_queue_ = xQueueCreate(8, sizeof(EventMsg));
     }
@@ -256,23 +256,28 @@ void CommandDispatcher::poll_uart_rx() {
     uint8_t rx_buf[64];
     int n = 0;
     while ((n = uart_read_bytes(UART_NUM_0, rx_buf, sizeof(rx_buf), 0)) > 0) {
-        for (int i = 0; i < n; ++i) {
-            const char ch = static_cast<char>(rx_buf[i]);
-            if (ch == '\n' || ch == '\r') {
-                if (uart_rx_len_ > 0) {
-                    uart_rx_line_[uart_rx_len_] = '\0';
-                    process_line(CommandChannel::Uart, uart_rx_line_);
-                    uart_rx_len_ = 0;
-                }
-            } else if (ch != '\0') {
-                uart_rx_line_[uart_rx_len_++] = ch;
-                if (uart_rx_len_ >= sizeof(uart_rx_line_) - 1) {
-                    uart_rx_line_[uart_rx_len_] = '\0';
-                    process_line(CommandChannel::Uart, uart_rx_line_);
-                    uart_rx_len_ = 0;
-                }
-            }
-        }
+        uart_lines_.feed(
+            reinterpret_cast<const char *>(rx_buf), static_cast<size_t>(n),
+            [this](const char *line, size_t /*len*/) { process_line(CommandChannel::Uart, line); },
+            [this]() { report_line_too_long(CommandChannel::Uart); });
+    }
+}
+
+void CommandDispatcher::report_line_too_long(CommandChannel channel) {
+    taskENTER_CRITICAL(&stats_lock_);
+    ++stats_.errors;
+    taskEXIT_CRITICAL(&stats_lock_);
+    ReplyWriter out(channel, services_.bt);
+    out.printf_line("ERR: Ligne trop longue (max %u caracteres) - ignoree\n",
+                    static_cast<unsigned>(LineAssembler::kMaxLine));
+    out.flush();
+}
+
+void CommandDispatcher::handle_message(const CommandMessage &msg) {
+    if (msg.line_too_long) {
+        report_line_too_long(msg.source_channel);
+    } else {
+        process_line(msg.source_channel, msg.payload);
     }
 }
 
@@ -280,9 +285,9 @@ void CommandDispatcher::task_loop() {
     CommandMessage msg{};
     while (!stop_requested_) {
         if (xQueueReceive(services_.command_queue, &msg, pdMS_TO_TICKS(20)) == pdTRUE) {
-            process_line(msg.source_channel, msg.payload);
+            handle_message(msg);
             while (!stop_requested_ && xQueueReceive(services_.command_queue, &msg, 0) == pdTRUE) {
-                process_line(msg.source_channel, msg.payload);
+                handle_message(msg);
             }
         }
         poll_uart_rx();

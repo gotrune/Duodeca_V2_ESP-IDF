@@ -1,4 +1,4 @@
-#include "ui_internal.hpp"
+#include "ui_widgets.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -7,9 +7,10 @@
 
 /**
  * @file pages_modules.cpp
- * @brief Page « Modules » : réglages des blocs exposés par la map active (enregistrement CTRL).
- *        Le firmware écrit seulement la Parameter RAM et mémorise en NVS ; la map n'est jamais
- *        modifiée.
+ * @brief Page « Autres blocs » (onglet COMP) : réglages des blocs exposés par la map active
+ *        (enregistrement CTRL), hors compresseurs. Le firmware écrit seulement la Parameter RAM et
+ *        mémorise en NVS ; la map n'est jamais modifiée. `mod_sel` / `mod_first` = positions dans
+ *        ctrl_view().others.
  */
 
 namespace dsproamp::ui {
@@ -17,22 +18,24 @@ namespace dsproamp::ui {
 namespace {
 
 constexpr int kRowsPerPage = 4;
+constexpr Rect kModSegs{10, 8, 460, 36};
+constexpr const char *kModSegLabels[2] = {"COMPRESSEURS", "AUTRES BLOCS"};
+constexpr Rect kRectPrev{418, 52, 52, 98};
+constexpr Rect kRectNext{418, 158, 52, 98};
 
-constexpr Rect kRowRects[kRowsPerPage] = {
-    {20, 15, 440, 52},
-    {20, 72, 440, 52},
-    {20, 129, 440, 52},
-    {20, 186, 440, 52},
-};
-constexpr Rect kRectBack{20, 250, 120, 50};
-constexpr Rect kRectPrev{180, 250, 120, 50};
-constexpr Rect kRectNext{340, 250, 120, 50};
+bool mod_paged(int n) { return n > kRowsPerPage; }
 
-Rect minus_rect(const Rect &r) { return Rect{static_cast<int16_t>(r.x + 310), static_cast<int16_t>(r.y + 6), 55, 40}; }
-Rect plus_rect(const Rect &r) { return Rect{static_cast<int16_t>(r.x + 375), static_cast<int16_t>(r.y + 6), 55, 40}; }
+Rect row_rect(int row, int n) {
+    return Rect{10, static_cast<int16_t>(52 + row * 53), static_cast<int16_t>(mod_paged(n) ? 400 : 460), 45};
+}
+Rect minus_rect(const Rect &r) { return Rect{static_cast<int16_t>(r.x + r.w - 118), static_cast<int16_t>(r.y + 3), 54, 39}; }
+Rect plus_rect(const Rect &r) { return Rect{static_cast<int16_t>(r.x + r.w - 58), static_cast<int16_t>(r.y + 3), 54, 39}; }
 
-int ctrl_total(const UiServices &svc) {
-    return (svc.dsp_map != nullptr) ? svc.dsp_map->ctrl_count() : 0;
+/** @brief Contrôle n° `pos` de la liste « autres blocs ». */
+bool mod_item(const UiServices &svc, int pos, dspmap::CtrlItem &it, float &v) {
+    const CtrlView &cv = ctrl_view(svc);
+    return svc.dsp_map != nullptr && pos >= 0 && pos < cv.other_count &&
+           svc.dsp_map->ctrl_at(cv.others[pos], it, v);
 }
 
 void clamp_selection(UiState &s, int n) {
@@ -47,144 +50,169 @@ void clamp_selection(UiState &s, int n) {
     }
 }
 
-void draw_row(St7796Spi &tft, const UiTheme &theme, int row, const dspmap::CtrlItem &it, float value,
-              bool selected) {
-    const Rect &r = kRowRects[row];
-    const uint16_t bg = selected ? theme.accent_primary : theme.bg_surface;
-    tft.fill_round_rect(r.x, r.y, r.w, r.h, 10, bg);
-    tft.draw_round_rect(r.x, r.y, r.w, r.h, 10, theme.border);
-    tft.draw_text(it.label, r.x + 12, r.y + r.h / 2, 2, theme.text_primary, bg, TextDatum::MiddleLeft);
+void draw_row(St7796Spi &tft, const UiTheme &theme, const Rect &r, const dspmap::CtrlItem &it, float value,
+              bool selected, bool full) {
+    const bool is_bool = (it.family == dspmap::CtrlFamily::Bool);
+    if (full) {
+        tft.fill_round_rect(r.x, r.y, r.w, r.h, 10, theme.bg_surface);
+        tft.draw_round_rect(r.x, r.y, r.w, r.h, 10, selected ? theme.accent_primary : theme.border);
+        tft.draw_text(it.label, r.x + 12, r.center_y(), static_cast<uint8_t>(r.w < 440 ? 1 : 2), theme.text_primary,
+                      theme.bg_surface, TextDatum::MiddleLeft);
+        if (!is_bool) {
+            draw_flat_button(tft, theme, minus_rect(r), "-", theme.accent_secondary);
+            draw_flat_button(tft, theme, plus_rect(r), "+", theme.accent_secondary);
+        }
+    }
     char val[20];
     dspmap::format_ctrl_value(it, value, val, sizeof(val));
-    tft.draw_text(val, static_cast<int16_t>(r.x + 300), static_cast<int16_t>(r.y + r.h / 2), 2,
-                  theme.text_primary, bg, TextDatum::MiddleRight);
-    const bool is_bool = (it.family == dspmap::CtrlFamily::Bool);
-    draw_icon_button(tft, theme, minus_rect(r), is_bool ? "Off" : "-", theme.accent_secondary, false);
-    draw_icon_button(tft, theme, plus_rect(r), is_bool ? "On" : "+", theme.accent_success, false);
-}
-
-void clear_row(St7796Spi &tft, const UiTheme &theme, int row) {
-    const Rect &r = kRowRects[row];
-    tft.fill_rect(r.x, r.y, static_cast<int16_t>(r.w + 1), static_cast<int16_t>(r.h + 1), theme.bg_deep);
+    char padded[24];
+    std::snprintf(padded, sizeof(padded), "%9.9s", val);
+    tft.draw_text(padded, static_cast<int16_t>(r.x + r.w - 126), r.center_y(), 2, theme.text_primary,
+                  theme.bg_surface, TextDatum::MiddleRight);
+    if (is_bool) {
+        draw_toggle_switch(tft, theme, static_cast<int16_t>(r.x + r.w - 86), static_cast<int16_t>(r.y + 9),
+                           value >= 0.5f);
+    }
 }
 
 }  // namespace
 
 void modules_adjust(UiState &s, const UiServices &svc, int index, int steps) {
-    if (svc.dsp_map == nullptr || steps == 0) {
-        return;
-    }
     dspmap::CtrlItem it{};
     float v = 0.0f;
-    if (!svc.dsp_map->ctrl_at(static_cast<uint8_t>(index), it, v)) {
+    if (steps == 0 || !mod_item(svc, index, it, v)) {
         return;
     }
-    float next = v;
+    float next = v + static_cast<float>(steps) * it.step;
     if (it.family == dspmap::CtrlFamily::Bool) {
         next = (steps > 0) ? 1.0f : 0.0f;
-    } else {
-        next = v + static_cast<float>(steps) * it.step;
     }
     svc.dsp_map->ctrl_set(it.id, next);
     (void)s;
 }
 
 void modules_select(UiState &s, const UiServices &svc, int dir) {
-    const int n = ctrl_total(svc);
-    if (n <= 0) {
+    const int n = ctrl_view(svc).other_count;
+    if (n <= 0 || dir == 0) {
         return;
     }
-    s.mod_sel = ((s.mod_sel + dir) % n + n) % n;
+    // Position -1 : sélecteur COMPRESSEURS / AUTRES BLOCS (télécommande, bouton)
+    const int cur = s.mod_seg_focus ? -1 : s.mod_sel;
+    const int next = ((cur + 1 + dir) % (n + 1) + (n + 1)) % (n + 1) - 1;
+    s.mod_seg_focus = (next < 0);
+    if (next >= 0) s.mod_sel = next;
     clamp_selection(s, n);
+}
+
+void modules_ok(UiState &s, const UiServices &svc) {
+    if (s.mod_seg_focus) {
+        if (ctrl_view(svc).comp_count > 0) request_page(s, PageId::Comp);
+        return;
+    }
+    dspmap::CtrlItem it{};
+    float v = 0.0f;
+    if (mod_item(svc, s.mod_sel, it, v) && it.family == dspmap::CtrlFamily::Bool) {
+        modules_adjust(s, svc, s.mod_sel, (v >= 0.5f) ? -1 : +1);
+    }
 }
 
 void page_modules_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     tft.fill_screen(theme.bg_deep);
-    clamp_selection(s, ctrl_total(svc));
-    for (int i = 0; i < kRowsPerPage; ++i) {
-        s.mod_last_vals[i] = -1e9f;
-    }
-    s.mod_last_sel = -1;
+    draw_tab_bar(tft, theme, PageId::Modules, svc);
+    const CtrlView &cv = ctrl_view(svc);
+    draw_segments(tft, theme, kModSegs, kModSegLabels, 2, 1, (cv.comp_count > 0) ? 0x03 : 0x02);
+    clamp_selection(s, cv.other_count);
+    s.mod_last_sel = -2;
     s.mod_last_first = -1;
-    s.mod_last_gen = (svc.dsp_map != nullptr) ? svc.dsp_map->ctrl_generation() : 0;
-    draw_neon_button(tft, theme, kRectBack, "RETOUR", theme.accent_primary, false);
+    s.mod_last_gen = cv.generation;
+    if (mod_paged(cv.other_count)) {
+        draw_flat_button(tft, theme, kRectPrev, "<", theme.accent_secondary);
+        draw_flat_button(tft, theme, kRectNext, ">", theme.accent_secondary);
+    }
     page_modules_update(tft, theme, s, svc);
 }
 
 void page_modules_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
-    if (svc.dsp_map == nullptr) {
-        return;
-    }
-    const uint32_t gen = svc.dsp_map->ctrl_generation();
-    if (gen != s.mod_last_gen) {  // nouvelle map : tout redessiner
-        s.mod_last_gen = gen;
+    const CtrlView &cv = ctrl_view(svc);
+    if (cv.generation != s.mod_last_gen) {  // nouvelle map : tout redessiner
+        s.mod_last_gen = cv.generation;
+        if (cv.other_count == 0) {
+            request_page(s, tab_target(Tab::Comp, svc));
+        }
         s.force_redraw = true;
         return;
     }
-    const int n = ctrl_total(svc);
+    const int n = cv.other_count;
     clamp_selection(s, n);
     const bool page_changed = (s.mod_first != s.mod_last_first);
-    if (page_changed) {
-        draw_neon_button(tft, theme, kRectPrev, "PREC", theme.accent_secondary, false);
-        draw_neon_button(tft, theme, kRectNext, "SUIV", theme.accent_secondary, false);
-        char pg[16];
-        std::snprintf(pg, sizeof(pg), "%d/%d", s.mod_first / kRowsPerPage + 1,
-                      std::max(1, (n + kRowsPerPage - 1) / kRowsPerPage));
-        tft.fill_rect(140, 300, 200, 20, theme.bg_deep);
-        tft.draw_text(pg, St7796Spi::kWidth / 2, 310, 1, theme.text_secondary, theme.bg_deep,
-                      TextDatum::MiddleCenter);
-    }
     for (int row = 0; row < kRowsPerPage; ++row) {
-        const int idx = s.mod_first + row;
+        const int pos = s.mod_first + row;
+        const Rect r = row_rect(row, n);
         dspmap::CtrlItem it{};
         float v = 0.0f;
-        if (idx >= n || !svc.dsp_map->ctrl_at(static_cast<uint8_t>(idx), it, v)) {
+        if (!mod_item(svc, pos, it, v)) {
             if (page_changed) {
-                clear_row(tft, theme, row);
+                tft.fill_rect(r.x, r.y, static_cast<int16_t>(r.w + 1), static_cast<int16_t>(r.h + 1), theme.bg_deep);
             }
             continue;
         }
-        const bool sel = (idx == s.mod_sel);
-        const bool sel_changed = (sel != (idx == s.mod_last_sel));
-        if (page_changed || sel_changed || v != s.mod_last_vals[row]) {
-            draw_row(tft, theme, row, it, v, sel);
+        const int eff = s.mod_seg_focus ? -1 : s.mod_sel;
+        const bool sel = (pos == eff);
+        const bool full = page_changed || (sel != (pos == s.mod_last_sel));
+        if (full || v != s.mod_last_vals[row]) {
+            draw_row(tft, theme, r, it, v, sel, full);
             s.mod_last_vals[row] = v;
         }
     }
-    s.mod_last_sel = s.mod_sel;
+    const int eff = s.mod_seg_focus ? -1 : s.mod_sel;
+    if ((eff == -1) != (s.mod_last_sel == -1)) {
+        draw_focus_ring(tft, theme, kModSegs, eff == -1);
+    }
+    s.mod_last_sel = eff;
     s.mod_last_first = s.mod_first;
 }
 
 bool page_modules_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
-    if (kRectBack.contains(x, y)) {
-        request_page(s, PageId::Config);
+    if (tab_bar_touch(x, y, PageId::Modules, s, svc)) {
         return true;
     }
-    const int n = ctrl_total(svc);
-    if (kRectPrev.contains(x, y)) {
-        if (s.mod_first >= kRowsPerPage) {
-            s.mod_first -= kRowsPerPage;
-            s.mod_sel = s.mod_first;
+    const CtrlView &cv = ctrl_view(svc);
+    const int seg = segments_hit(kModSegs, 2, x, y);
+    if (seg >= 0) {
+        if (seg == 0 && cv.comp_count > 0) {
+            request_page(s, PageId::Comp);
         }
         return true;
     }
-    if (kRectNext.contains(x, y)) {
-        if (s.mod_first + kRowsPerPage < n) {
-            s.mod_first += kRowsPerPage;
-            s.mod_sel = s.mod_first;
+    const int n = cv.other_count;
+    if (mod_paged(n) && (kRectPrev.contains(x, y) || kRectNext.contains(x, y))) {
+        const int next = s.mod_first + (kRectNext.contains(x, y) ? kRowsPerPage : -kRowsPerPage);
+        if (next >= 0 && next < n) {
+            s.mod_first = next;
+            s.mod_sel = next;
+            s.mod_seg_focus = false;
         }
         return true;
     }
     for (int row = 0; row < kRowsPerPage; ++row) {
-        const int idx = s.mod_first + row;
-        if (idx >= n || !kRowRects[row].contains(x, y)) {
+        const int pos = s.mod_first + row;
+        const Rect r = row_rect(row, n);
+        dspmap::CtrlItem it{};
+        float v = 0.0f;
+        if (!r.contains(x, y) || !mod_item(svc, pos, it, v)) {
             continue;
         }
-        s.mod_sel = idx;
-        if (minus_rect(kRowRects[row]).contains(x, y)) {
-            modules_adjust(s, svc, idx, -1);
-        } else if (plus_rect(kRowRects[row]).contains(x, y)) {
-            modules_adjust(s, svc, idx, +1);
+        s.mod_sel = pos;
+        s.mod_seg_focus = false;
+        if (it.family == dspmap::CtrlFamily::Bool) {
+            if (x >= r.x + r.w - 118) {
+                modules_adjust(s, svc, pos, (v >= 0.5f) ? -1 : +1);
+            }
+        } else if (minus_rect(r).contains(x, y) || plus_rect(r).contains(x, y)) {
+            s.touch_repeatable = true;
+            modules_adjust(s, svc, pos, plus_rect(r).contains(x, y) ? +1 : -1);
+        } else if (x > r.x + r.w - 236) {
+            open_ctrl_keypad(s, svc, cv.others[pos], -1, PageId::Modules);  // toucher la valeur : clavier
         }
         return true;
     }

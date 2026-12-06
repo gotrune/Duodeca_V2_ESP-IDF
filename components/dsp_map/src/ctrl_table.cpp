@@ -27,6 +27,7 @@ size_t extra_len_for(uint8_t family) {
         case CtrlFamily::Index: return 0;
         case CtrlFamily::DelayMs: return 2;
         case CtrlFamily::FilterFreq: return filt::kFilterExtraLen;
+        case CtrlFamily::CompThreshold: return 4;
         default: return SIZE_MAX;
     }
 }
@@ -142,6 +143,13 @@ bool parse_ctrl_record(const uint8_t *d, size_t len, CtrlTable &out,
                 return false;
             }
             expected_words = filt::filter_word_count(it.filter);
+        } else if (it.family == CtrlFamily::CompThreshold) {
+            it.comp_ratio = read_f32(x);
+            if (!std::isfinite(it.comp_ratio) || it.comp_ratio < 1.0f) {
+                out.count = 0;
+                return false;
+            }
+            expected_words = kCompLutWords;
         }
         bool range_free = it.word_count == expected_words && expected_words <= kCtrlMaxWords &&
                           static_cast<uint32_t>(it.addr) + it.word_count - 1U <= ddmp::kMaxParamRamAddr;
@@ -174,6 +182,7 @@ bool parse_ctrl_record(const uint8_t *d, size_t len, CtrlTable &out,
                 it.delay_limit = ddmp::read_le16(x);
                 break;
             case CtrlFamily::FilterFreq:  // extra déjà lu
+            case CtrlFamily::CompThreshold:
             case CtrlFamily::Index:
             default:
                 break;
@@ -225,9 +234,7 @@ size_t encode_ctrl_value(const CtrlItem &item, float value, float fs_hz, int32_t
     const float v = item.clamp(value);
     switch (item.family) {
         case CtrlFamily::GainDb: {
-            const float db = v + item.gain_offset_db;
-            const float lin = (db <= -120.0f) ? 0.0f : std::pow(10.0f, db / 20.0f);
-            out_words[0] = dsp::float_to_5_23(lin);
+            out_words[0] = dsp::db_to_5_23(static_cast<double>(v) + static_cast<double>(item.gain_offset_db));
             return 1;
         }
         case CtrlFamily::Bool: {
@@ -247,13 +254,30 @@ size_t encode_ctrl_value(const CtrlItem &item, float value, float fs_hz, int32_t
             const int32_t limit = (item.delay_limit > 0)
                                       ? std::min<int32_t>(item.delay_limit, dsp::kMaxDelayTicks)
                                       : dsp::kMaxDelayTicks;
-            const int32_t samples = static_cast<int32_t>(std::lround(v * fs_hz / 1000.0f));
+            // Arrondi au pair en double précision, comme controls.encode_value (round() de Python)
+            const int32_t samples = static_cast<int32_t>(
+                std::nearbyint(static_cast<double>(v) * static_cast<double>(fs_hz) / 1000.0));
             out_words[0] = std::clamp<int32_t>(samples, 0, limit);
             return 1;
         }
         case CtrlFamily::FilterFreq:
             return filt::encode_filter(item.filter, static_cast<double>(v), static_cast<double>(fs_hz),
                                        out_words, cap);
+        case CtrlFamily::CompThreshold: {
+            // Portage de dsp_math.compute_std_compressor_lut : gain de la table pour chaque niveau
+            // d'entrée -90 .. +9 dB, limité à 15,9 (linéaire)
+            if (cap < kCompLutWords) {
+                return 0;
+            }
+            const double thr = static_cast<double>(v);
+            const double r = std::max(1.0, static_cast<double>(item.comp_ratio));
+            for (size_t i = 0; i < kCompLutWords; ++i) {
+                const double in_db = -90.0 + 3.0 * static_cast<double>(i);
+                const double gain_db = (in_db <= thr || r <= 1.0001) ? 0.0 : -((in_db - thr) * (1.0 - 1.0 / r));
+                out_words[i] = dsp::float_to_5_23(std::min(15.9, std::pow(10.0, gain_db / 20.0)));
+            }
+            return kCompLutWords;
+        }
         default:
             return 0;
     }
@@ -265,6 +289,7 @@ void format_ctrl_value(const CtrlItem &item, float value, char *out, size_t out_
     }
     switch (item.family) {
         case CtrlFamily::GainDb:
+        case CtrlFamily::CompThreshold:
             std::snprintf(out, out_sz, "%+.1f dB", static_cast<double>(value));
             break;
         case CtrlFamily::Bool:

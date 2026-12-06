@@ -173,12 +173,12 @@ BiquadCoeffs compute_biquad(const EqBandConfig &band, float sample_rate_hz) {
 
     const double phase_sign = (band.phase == EqPhase::Deg180) ? -1.0 : 1.0;
     BiquadCoeffs out;
-    out.b0 = static_cast<float>(phase_sign * b0 / a0);
-    out.b1 = static_cast<float>(phase_sign * b1 / a0);
-    out.b2 = static_cast<float>(phase_sign * b2 / a0);
+    out.b0 = phase_sign * b0 / a0;
+    out.b1 = phase_sign * b1 / a0;
+    out.b2 = phase_sign * b2 / a0;
     // ADAU1701 requiert l'inversion de signe des dénominateurs a1 et a2 (inchangés en inversion 180°)
-    out.a1 = static_cast<float>(-a1 / a0);
-    out.a2 = static_cast<float>(-a2 / a0);
+    out.a1 = -a1 / a0;
+    out.a2 = -a2 / a0;
 
     if (!std::isfinite(out.b0) || !std::isfinite(out.b1) || !std::isfinite(out.b2) ||
         !std::isfinite(out.a1) || !std::isfinite(out.a2)) {
@@ -187,15 +187,32 @@ BiquadCoeffs compute_biquad(const EqBandConfig &band, float sample_rate_hz) {
     return out;
 }
 
-int32_t float_to_5_23(float value) {
+int32_t float_to_5_23(double value) {
     if (!std::isfinite(value)) {
         return 0;
     }
-    // Format fixe 5.23 signé 28-bit ADAU1701 : 1.0 = 2^23 = 0x00800000
-    constexpr int64_t kMin5_23 = -(1LL << 27);
-    constexpr int64_t kMax5_23 = (1LL << 27) - 1;
-    const int64_t scaled = std::llround(static_cast<double>(value) * 8388608.0);
-    return static_cast<int32_t>(std::clamp(scaled, kMin5_23, kMax5_23));
+    // Format fixe 5.23 signé 28-bit ADAU1701 : 1.0 = 2^23 = 0x00800000.
+    // Arrondi au pair (mode d'arrondi par défaut de nearbyint) = round() de Python ; mot masqué
+    // sur 28 bits comme dans les maps (le DSP ignore les 4 bits de poids fort).
+    constexpr double kMin5_23 = -134217728.0;  // -(2^27)
+    constexpr double kMax5_23 = 134217727.0;   // 2^27 - 1
+    const double scaled = std::clamp(std::nearbyint(value * 8388608.0), kMin5_23, kMax5_23);
+    return static_cast<int32_t>(static_cast<int64_t>(scaled) & 0x0FFFFFFF);
+}
+
+int32_t db_to_5_23(double db) {
+    if (!std::isfinite(db) || db <= -120.0) {
+        return 0;
+    }
+    return float_to_5_23(std::pow(10.0, db / 20.0));
+}
+
+int32_t delay_ms_to_ticks(double ms, double fs_hz) {
+    if (!std::isfinite(ms) || !std::isfinite(fs_hz) || ms <= 0.0 || fs_hz <= 0.0) {
+        return 0;
+    }
+    const double ticks = ms * 0.001 * fs_hz;
+    return static_cast<int32_t>(std::min(ticks, static_cast<double>(kMaxDelayTicks)));
 }
 
 }  // namespace dsproamp::dsp

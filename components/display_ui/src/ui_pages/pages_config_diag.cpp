@@ -1,4 +1,4 @@
-#include "ui_internal.hpp"
+#include "ui_widgets.hpp"
 #include "ui_map_view.hpp"
 #include "dspmap_service.hpp"
 
@@ -15,77 +15,63 @@
 namespace dsproamp::ui {
 
 namespace {
-constexpr Rect kRectsConfig[7] = {
-    {15, 40, 210, 50},   // 0: Calib Touch
-    {245, 40, 210, 50},  // 1: Ampli
-    {15, 110, 210, 50},  // 2: Config LCD
-    {245, 110, 210, 50}, // 3: Nom BT
-    {15, 180, 210, 50},  // 4: Info Bluetooth
-    {245, 180, 210, 50}, // 5: Generale
-    {20, 250, 100, 50},  // 6: RETOUR
+// Page Système : 5 tuiles (2 colonnes) + nom de la map
+constexpr int kConfigTileCount = 5;
+constexpr Rect kRectsConfig[kConfigTileCount] = {
+    {10, 8, 226, 77},    // 0: Ampli
+    {244, 8, 226, 77},   // 1: Bluetooth
+    {10, 93, 226, 77},   // 2: Ecran
+    {244, 93, 226, 77},  // 3: General
+    {10, 178, 226, 77},  // 4: Calibration
 };
-constexpr Rect kRectConfigModules{350, 250, 110, 50};  // 7: MODULES (si la map en expose)
+constexpr Rect kRectConfigMap{244, 178, 226, 77};
 
-bool has_modules(const UiServices &svc) {
-    return svc.dsp_map != nullptr && svc.dsp_map->ctrl_count() > 0;
-}
-
-constexpr const char *kConfigTitles[6] = {
-    "Calib Touch", "Ampli", "Config LCD", "Nom BT", "Info Bluetooth", "Generale",
+constexpr const char *kConfigTitles[kConfigTileCount] = {
+    "AMPLI", "BLUETOOTH", "ECRAN", "GENERAL", "CALIBRATION",
 };
 
-constexpr Rect kRectsAmp[8] = {
-    {20, 20, 200, 60},  // 0: Gain Ana AMP0
-    {260, 20, 200, 60}, // 1: Gain Num AMP0
-    {20, 95, 200, 60},  // 2: Gain Ana AMP1
-    {260, 95, 200, 60}, // 3: Gain Num AMP1
-    {20, 170, 200, 60}, // 4: Frequence FS
-    {260, 170, 200, 60},// 5: PWM Ampli
-    {20, 250, 120, 50}, // 6: RETOUR
-    {160, 250, 80, 50}, // 7: REG
+constexpr Rect kRectsAmp[7] = {
+    {10, 54, 226, 47},   // 0: Gain Ana AMP0
+    {244, 54, 226, 47},  // 1: Gain Num AMP0
+    {10, 109, 226, 47},  // 2: Gain Ana AMP1
+    {244, 109, 226, 47}, // 3: Gain Num AMP1
+    {10, 164, 226, 47},  // 4: Frequence FS
+    {244, 164, 226, 47}, // 5: PWM Ampli
+    {390, 219, 80, 38},  // 6: REG
 };
 
-constexpr Rect kErrZone{280, 245, 180, 65};
+constexpr Rect kErrZone{10, 218, 370, 42};
 
-constexpr Rect kRectRegBack{20, 250, 120, 50};
 constexpr uint8_t kDisplayRegs[8] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x10, 0x11};
 
-constexpr Rect kLcdBack{20, 260, 120, 40};
-constexpr Rect kLcdBrSlider{110, 87, 220, 30};
-constexpr Rect kLcdBrMinus{50, 80, 45, 45};
-constexpr Rect kLcdBrPlus{345, 80, 45, 45};
-constexpr Rect kLcdBrVal{400, 87, 70, 30};
-constexpr Rect kLcdToSlider{110, 177, 220, 30};
-constexpr Rect kLcdToMinus{50, 170, 45, 45};
-constexpr Rect kLcdToPlus{345, 170, 45, 45};
-constexpr Rect kLcdToVal{400, 177, 70, 30};
-constexpr Rect kLcdAlways{205, 139, 185, 22};
-constexpr Rect kLcdThemePrev{150, 265, 45, 35};
-constexpr Rect kLcdThemeName{205, 265, 200, 35};
-constexpr Rect kLcdThemeNext{415, 265, 45, 35};
+constexpr Rect kLcdRows[2] = {{10, 54, 460, 62}, {10, 124, 460, 62}};
+constexpr Rect kLcdTheme{10, 194, 460, 62};
+constexpr Rect kLcdThemePrev{94, 203, 44, 44};
+constexpr Rect kLcdThemeNext{418, 203, 44, 44};
 
-constexpr Rect kBtBack{20, 250, 100, 50};
-constexpr Rect kGenBack{20, 250, 120, 50};
-constexpr Rect kGenBoot0{40, 55, 400, 45};
-constexpr Rect kGenSpdif{40, 105, 400, 45};
+constexpr Rect kGenBoot0{10, 54, 460, 62};
+constexpr Rect kGenSpdif{10, 124, 460, 62};
 constexpr Rect kGenLeds[2] = {
-    {40, 160, 150, 34},
-    {210, 160, 150, 34},
+    {10, 194, 226, 62},
+    {244, 194, 226, 62},
 };
 
 Rect reg_cell_rect(int amp, int reg) {
     const int row = reg / 2;
     const int col = reg % 2;
-    const int16_t base_x = (amp == 0) ? 40 : 260;
-    return Rect{static_cast<int16_t>(base_x + col * 75),
-                static_cast<int16_t>(45 + row * 50), 70, 40};
+    const int base_x = (amp == 0) ? 10 : 248;
+    return Rect{static_cast<int16_t>(base_x + col * 114),
+                static_cast<int16_t>(80 + row * 45), 108, 40};
 }
 
 Rect bt_info_rect(int idx) {
-    const int16_t col = static_cast<int16_t>(idx % 2);
-    const int16_t row = static_cast<int16_t>(idx / 2);
-    return Rect{static_cast<int16_t>(20 + col * 230),
-                static_cast<int16_t>(20 + row * 74), 210, 62};
+    return Rect{static_cast<int16_t>(10 + (idx % 2) * 234),
+                static_cast<int16_t>(54 + (idx / 2) * 70), 226, 62};
+}
+
+Rect bt_edit_rect() {
+    const Rect r = bt_info_rect(1);
+    return Rect{static_cast<int16_t>(r.x + r.w - 76), static_cast<int16_t>(r.y + 11), 68, 40};
 }
 
 void sync_amp_regs_to_config(const UiServices &svc) {
@@ -104,26 +90,6 @@ void sync_amp_regs_to_config(const UiServices &svc) {
     }
 }
 
-void draw_lcdcfg_btn(St7796Spi &tft, const UiTheme &theme, const Rect &r,
-                     const char *txt, uint16_t color) {
-    tft.fill_round_rect(r.x, r.y, r.w, r.h, 6, color);
-    tft.draw_round_rect(r.x, r.y, r.w, r.h, 6, theme.border);
-    tft.draw_text(txt, r.center_x(), r.center_y(), 2, kColorBlack, color,
-                  TextDatum::MiddleCenter);
-}
-
-void draw_always_on_badge(St7796Spi &tft, const UiTheme &theme, bool on) {
-    if (!on) {
-        tft.fill_rect(kLcdAlways.x, kLcdAlways.y, kLcdAlways.w, kLcdAlways.h, theme.bg_deep);
-        return;
-    }
-    tft.fill_round_rect(kLcdAlways.x, kLcdAlways.y, kLcdAlways.w, kLcdAlways.h, 8,
-                        theme.accent_success);
-    tft.draw_round_rect(kLcdAlways.x, kLcdAlways.y, kLcdAlways.w, kLcdAlways.h, 8, theme.border);
-    tft.draw_text("TOUJOURS ALLUME", kLcdAlways.center_x(), kLcdAlways.center_y(), 1,
-                  kColorBlack, theme.accent_success, TextDatum::MiddleCenter);
-}
-
 void draw_reg_cell(St7796Spi &tft, const UiTheme &theme, int amp, int reg_idx, uint8_t value) {
     const Rect r = reg_cell_rect(amp, reg_idx);
     tft.fill_round_rect(r.x, r.y, r.w, r.h, 6, theme.bg_surface);
@@ -136,28 +102,15 @@ void draw_reg_cell(St7796Spi &tft, const UiTheme &theme, int amp, int reg_idx, u
 
     char hex[8];
     std::snprintf(hex, sizeof(hex), "0x%02X", static_cast<unsigned>(value));
-    tft.draw_text(hex, r.center_x(), static_cast<int16_t>(r.center_y() + 4), 2,
+    tft.draw_text(hex, r.center_x(), r.center_y(), 2,
                   theme.text_primary, theme.bg_surface, TextDatum::MiddleCenter);
 }
 
-void draw_checkbox(St7796Spi &tft, const UiTheme &theme, const Rect &r,
-                   const char *label, bool checked) {
+void draw_switch_row(St7796Spi &tft, const UiTheme &theme, const Rect &r, const char *label, bool on) {
     tft.fill_round_rect(r.x, r.y, r.w, r.h, 10, theme.bg_surface);
     tft.draw_round_rect(r.x, r.y, r.w, r.h, 10, theme.border);
-
-    constexpr int16_t kBox = 30;
-    const int16_t bx = static_cast<int16_t>(r.x + 15);
-    const int16_t by = static_cast<int16_t>(r.center_y() - kBox / 2);
-    const uint16_t fill = checked ? theme.accent_success : theme.bg_deep;
-    tft.fill_round_rect(bx, by, kBox, kBox, 5, fill);
-    tft.draw_round_rect(bx, by, kBox, kBox, 5, theme.border);
-    if (checked) {
-        tft.draw_text("X", static_cast<int16_t>(bx + kBox / 2),
-                      static_cast<int16_t>(by + kBox / 2), 2,
-                      kColorWhite, fill, TextDatum::MiddleCenter);
-    }
-    tft.draw_text(label, static_cast<int16_t>(bx + kBox + 15), r.center_y(), 2,
-                  theme.text_primary, theme.bg_surface, TextDatum::MiddleLeft);
+    tft.draw_text(label, r.x + 14, r.center_y(), 2, theme.text_primary, theme.bg_surface, TextDatum::MiddleLeft);
+    draw_toggle_switch(tft, theme, static_cast<int16_t>(r.x + r.w - 64), static_cast<int16_t>(r.center_y() - 13), on);
 }
 
 void draw_led_indicator(St7796Spi &tft, const UiTheme &theme, const Rect &r,
@@ -183,101 +136,91 @@ void draw_led_indicator(St7796Spi &tft, const UiTheme &theme, const Rect &r,
 // Page Config
 // =============================================================================
 void open_config_submenu_by_index(int idx, UiState &s, const UiServices &svc) {
-    switch (idx) {
-        case 7:
-            if (has_modules(svc)) {
-                request_page(s, PageId::Modules);
-            }
-            break;
-        case 0:
-            request_page(s, PageId::Calib);
-            break;
-        case 1:
-            request_page(s, PageId::Amp);
-            break;
-        case 2:
-            request_page(s, PageId::LcdConfig);
-            break;
-        case 3: {
-            snapshot_config(svc, s.scratch_cfg);
-            open_azerty_keyboard(s, s.scratch_cfg.bt_name, 20);
-            break;
-        }
-        case 4:
-            request_page(s, PageId::BluetoothInfo);
-            break;
-        case 5:
-            request_page(s, PageId::General);
-            break;
-        default:
-            break;
+    static constexpr PageId kPages[kConfigTileCount] = {
+        PageId::Amp, PageId::BluetoothInfo, PageId::LcdConfig, PageId::General, PageId::Calib,
+    };
+    (void)svc;
+    if (idx >= 0 && idx < kConfigTileCount) {
+        request_page(s, kPages[idx]);
     }
 }
 
 void page_config_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
-    s.cfg_has_modules = has_modules(svc);
     if (!s.ir_config_active) {
         s.ir_config_active = true;
-        if (s.ir_config_index < 0 || s.ir_config_index > (s.cfg_has_modules ? 7 : 6)) {
-            s.ir_config_index = 0;
-        }
     }
-    s.input_block_until_ms = (esp_timer_get_time() / 1000) + 400;
-
+    if (s.ir_config_index < 0 || s.ir_config_index >= kConfigTileCount) {
+        s.ir_config_index = 0;
+    }
     tft.fill_screen(theme.bg_deep);
-    tft.draw_text("CONFIGURATION", St7796Spi::kWidth / 2, 16, 3,
-                  theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
+    draw_tab_bar(tft, theme, PageId::Config, svc);
+
     // Map DSP active (son nom est celui donné dans l'appli)
-    char map_line[40];
-    // Avec le bouton « Modules » à droite, le nom est raccourci pour ne pas le chevaucher
-    std::snprintf(map_line, sizeof(map_line), s.cfg_has_modules ? "Map: %.12s" : "Map: %.26s",
-                  map_view().map_name);
-    tft.draw_text(map_line, 140, 275, 2, theme.text_secondary, theme.bg_deep, TextDatum::MiddleLeft);
+    const Rect &m = kRectConfigMap;
+    tft.draw_round_rect(m.x, m.y, m.w, m.h, 12, theme.border);
+    tft.draw_text("Map DSP", m.x + 12, m.center_y() - 12, 1, theme.text_muted, theme.bg_deep, TextDatum::MiddleLeft);
+    char map_name[18];
+    std::snprintf(map_name, sizeof(map_name), "%.17s", map_view().map_name);
+    tft.draw_text(map_name, m.x + 12, m.center_y() + 6, 2, theme.text_secondary, theme.bg_deep,
+                  TextDatum::MiddleLeft);
     s.cfg_last_ir_idx = -1;
-    s.cfg_last_ir_active = !s.ir_config_active;
-    page_config_update(tft, theme, s);
+    page_config_update(tft, theme, s, svc);
 }
 
-void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
-    if (s.cfg_last_ir_idx == s.ir_config_index && s.cfg_last_ir_active == s.ir_config_active) {
+void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
+    if (s.cfg_last_ir_idx == s.ir_config_index) {
         return;
     }
-    const uint16_t btn_colors[6] = {
-        theme.accent_success, theme.accent_primary, theme.accent_primary,
-        theme.accent_warning, theme.accent_error, theme.accent_warning,
-    };
-    for (int i = 0; i < 6; ++i) {
-        const bool hl = s.ir_config_active && (s.ir_config_index == i);
-        draw_icon_button(tft, theme, kRectsConfig[i], kConfigTitles[i], btn_colors[i], hl);
-    }
-    draw_icon_button(tft, theme, kRectsConfig[6], "RETOUR", theme.accent_error,
-                     s.ir_config_active && (s.ir_config_index == 6));
-    if (s.cfg_has_modules) {
-        draw_icon_button(tft, theme, kRectConfigModules, "Modules", theme.accent_success,
-                         s.ir_config_active && (s.ir_config_index == 7));
+    snapshot_config(svc, s.scratch_cfg);
+    const cfg::AppConfig &cfg = s.scratch_cfg;
+    for (int i = 0; i < kConfigTileCount; ++i) {
+        if (s.cfg_last_ir_idx >= 0 && i != s.cfg_last_ir_idx && i != s.ir_config_index) {
+            continue;
+        }
+        char sub[32] = "";
+        switch (i) {
+            case 0:
+                std::snprintf(sub, sizeof(sub), "%s", kSampleRateNames[(cfg.framerate <= 3) ? cfg.framerate : 1]);
+                break;
+            case 1:
+                std::snprintf(sub, sizeof(sub), "%s",
+                              (svc.bt != nullptr && svc.bt->is_a2dp_connected()) ? "Connecte" : "Deconnecte");
+                break;
+            case 2:
+                std::snprintf(sub, sizeof(sub), "%s", theme.name);
+                break;
+            case 3:
+                std::snprintf(sub, sizeof(sub), "SPDIF %s", hal::GpioCtrl::get_spdif_switch() ? "On" : "Off");
+                break;
+            default:
+                std::snprintf(sub, sizeof(sub), "Ecran tactile");
+                break;
+        }
+        const Rect &r = kRectsConfig[i];
+        const bool hl = (i == s.ir_config_index);
+        tft.fill_round_rect(r.x, r.y, r.w, r.h, 12, theme.bg_surface);
+        tft.draw_round_rect(r.x, r.y, r.w, r.h, 12, hl ? theme.accent_primary : theme.border);
+        tft.draw_text(kConfigTitles[i], r.x + 18, r.center_y() - 10, 2, theme.text_primary, theme.bg_surface,
+                      TextDatum::MiddleLeft);
+        tft.draw_text(sub, r.x + 18, r.center_y() + 14, 1, theme.text_secondary, theme.bg_surface,
+                      TextDatum::MiddleLeft);
+        tft.draw_text(">", r.x + r.w - 18, r.center_y(), 2, theme.accent_primary, theme.bg_surface,
+                      TextDatum::MiddleCenter);
     }
     s.cfg_last_ir_idx = s.ir_config_index;
-    s.cfg_last_ir_active = s.ir_config_active;
 }
 
 bool page_config_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, int64_t now_ms) {
-    if (now_ms < s.input_block_until_ms) {
+    (void)now_ms;
+    if (tab_bar_touch(x, y, PageId::Config, s, svc)) {
         return true;
     }
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kConfigTileCount; ++i) {
         if (kRectsConfig[i].contains(x, y)) {
             s.ir_config_index = i;
             open_config_submenu_by_index(i, s, svc);
             return true;
         }
-    }
-    if (kRectsConfig[6].contains(x, y)) {
-        request_page(s, PageId::Main);
-        return true;
-    }
-    if (has_modules(svc) && kRectConfigModules.contains(x, y)) {
-        request_page(s, PageId::Modules);
-        return true;
     }
     return false;
 }
@@ -287,8 +230,11 @@ bool page_config_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, 
 // =============================================================================
 void page_amp_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     tft.fill_screen(theme.bg_deep);
-    draw_neon_button(tft, theme, kRectsAmp[6], "RETOUR", theme.accent_primary, false);
-    draw_neon_button(tft, theme, kRectsAmp[7], "REG", theme.accent_secondary, false);
+    draw_tab_bar(tft, theme, PageId::Amp, svc);
+    draw_sub_header(tft, theme, "AMPLI");
+    draw_neon_button(tft, theme, kRectsAmp[6], "REG", theme.accent_secondary, false);
+    tft.draw_text("A1", 10, 238, 1, theme.text_secondary, theme.bg_deep, TextDatum::MiddleLeft);
+    tft.draw_text("A2", 196, 238, 1, theme.text_secondary, theme.bg_deep, TextDatum::MiddleLeft);
 
     s.amp_last_field = -1;
     s.amp_last_a1 = s.amp_last_d1 = 255;
@@ -322,36 +268,33 @@ void page_amp_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
     }
 
     auto draw_amp_box = [&](int idx, const char *lbl, const char *val, bool hl) {
-        draw_labeled_rect(tft, theme, kRectsAmp[idx], lbl, val,
-                          theme.bg_surface,
-                          hl ? kColorAccentOrange : theme.text_secondary,
-                          theme.text_primary, theme.border, 2, 2);
+        draw_param_card(tft, theme, kRectsAmp[idx], lbl, val, hl);
     };
 
     if (force || s.amp_last_a1 != a1) {
-        draw_amp_box(0, "Gain Ana 1", kAnalogGainNames[a1], s.selected_amp_field == 0);
+        draw_amp_box(0, "Gain analogique Ampli 1", kAnalogGainNames[a1], s.selected_amp_field == 0);
         s.amp_last_a1 = a1;
     }
     if (force || s.amp_last_d1 != d1) {
-        draw_amp_box(1, "Gain Num 1", kDigitalGainNames[d1], s.selected_amp_field == 1);
+        draw_amp_box(1, "Gain numerique Ampli 1", kDigitalGainNames[d1], s.selected_amp_field == 1);
         s.amp_last_d1 = d1;
     }
     if (force || s.amp_last_a2 != a2) {
-        draw_amp_box(2, "Gain Ana 2", kAnalogGainNames[a2], s.selected_amp_field == 2);
+        draw_amp_box(2, "Gain analogique Ampli 2", kAnalogGainNames[a2], s.selected_amp_field == 2);
         s.amp_last_a2 = a2;
     }
     if (force || s.amp_last_d2 != d2) {
-        draw_amp_box(3, "Gain Num 2", kDigitalGainNames[d2], s.selected_amp_field == 3);
+        draw_amp_box(3, "Gain numerique Ampli 2", kDigitalGainNames[d2], s.selected_amp_field == 3);
         s.amp_last_d2 = d2;
     }
     if (force || s.amp_last_fs != fs) {
-        draw_amp_box(4, "Frequence FS:", kSampleRateNames[fs], s.selected_amp_field == 4);
+        draw_amp_box(4, "Frequence FS", kSampleRateNames[fs], s.selected_amp_field == 4);
         s.amp_last_fs = fs;
     }
     if (force || s.amp_last_pwm != pwm) {
         char pwm_txt[10];
         std::snprintf(pwm_txt, sizeof(pwm_txt), "x%d", kPwmMultipliers[pwm]);
-        draw_amp_box(5, "PWM Ampli:", pwm_txt, s.selected_amp_field == 5);
+        draw_amp_box(5, "PWM ampli", pwm_txt, s.selected_amp_field == 5);
         s.amp_last_pwm = pwm;
     }
 
@@ -369,16 +312,16 @@ void page_amp_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                 errs.dce ? uint8_t{1} : uint8_t{0},
                 errs.ote ? uint8_t{1} : uint8_t{0},
             };
-            const int16_t y = static_cast<int16_t>(245 + amp * 35);
             for (int e = 0; e < 4; ++e) {
                 if (s.amp_last_errors[amp][e] != cur[e]) {
                     s.amp_last_errors[amp][e] = cur[e];
-                    const int16_t x = static_cast<int16_t>(280 + e * 37);
+                    const int16_t x = static_cast<int16_t>(28 + amp * 186 + e * 41);
+                    constexpr int16_t y = 223;
                     const uint16_t col = cur[e] ? theme.accent_error : theme.accent_success;
-                    tft.fill_round_rect(x, y, 32, 25, 4, col);
-                    tft.draw_round_rect(x, y, 32, 25, 4, theme.border);
-                    tft.draw_text(kErrLabels[e], static_cast<int16_t>(x + 16),
-                                  static_cast<int16_t>(y + 12), 1,
+                    tft.fill_round_rect(x, y, 38, 30, 4, col);
+                    tft.draw_round_rect(x, y, 38, 30, 4, theme.border);
+                    tft.draw_text(kErrLabels[e], static_cast<int16_t>(x + 19),
+                                  static_cast<int16_t>(y + 15), 1,
                                   kColorBlack, col, TextDatum::MiddleCenter);
                 }
             }
@@ -387,11 +330,14 @@ void page_amp_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
 }
 
 bool page_amp_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
-    if (kRectsAmp[6].contains(x, y)) {
+    if (tab_bar_touch(x, y, PageId::Amp, s, svc)) {
+        return true;
+    }
+    if (kRectSubBack.contains(x, y)) {
         request_page(s, PageId::Config);
         return true;
     }
-    if (kRectsAmp[7].contains(x, y)) {
+    if (kRectsAmp[6].contains(x, y)) {
         request_page(s, PageId::Registers);
         return true;
     }
@@ -460,11 +406,12 @@ bool page_amp_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
 // =============================================================================
 // Page Registers
 // =============================================================================
-void page_registers_begin(St7796Spi &tft, const UiTheme &theme, UiState &s) {
+void page_registers_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     tft.fill_screen(theme.bg_deep);
-    tft.draw_text("Amp 1", 120, 25, 2, theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
-    tft.draw_text("Amp 2", 340, 25, 2, theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
-    draw_neon_button(tft, theme, kRectRegBack, "RETOUR", theme.accent_primary, false);
+    draw_tab_bar(tft, theme, PageId::Registers, svc);
+    draw_sub_header(tft, theme, "REGISTRES");
+    tft.draw_text("Ampli 1", 121, 65, 2, theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
+    tft.draw_text("Ampli 2", 359, 65, 2, theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
 
     std::memset(s.reg_last_vals, 255, sizeof(s.reg_last_vals));
     s.reg_last_check_ms = 0;
@@ -498,8 +445,11 @@ void page_registers_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
     }
 }
 
-bool page_registers_touch(int16_t x, int16_t y, UiState &s) {
-    if (kRectRegBack.contains(x, y)) {
+bool page_registers_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
+    if (tab_bar_touch(x, y, PageId::Registers, s, svc)) {
+        return true;
+    }
+    if (kRectSubBack.contains(x, y)) {
         request_page(s, PageId::Amp);
         return true;
     }
@@ -511,23 +461,19 @@ bool page_registers_touch(int16_t x, int16_t y, UiState &s) {
 // =============================================================================
 void page_lcdcfg_begin(St7796Spi &tft, const UiTheme &theme, UiState &s,
                        const UiServices &svc, int64_t now_ms) {
-    if (s.selected_lcd_field < 0 || s.selected_lcd_field > 1) {
+    if (s.selected_lcd_field < 0 || s.selected_lcd_field > 2) {
         s.selected_lcd_field = 0;
     }
-    s.input_block_until_ms = now_ms + 400;
-
+    (void)now_ms;
     tft.fill_screen(theme.bg_deep);
-    tft.draw_text("CONFIG LCD", St7796Spi::kWidth / 2, 18, 3,
-                  theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
-    draw_lcdcfg_btn(tft, theme, kLcdBrMinus, "-", theme.accent_error);
-    draw_lcdcfg_btn(tft, theme, kLcdBrPlus, "+", theme.accent_success);
-    draw_lcdcfg_btn(tft, theme, kLcdToMinus, "-", theme.accent_error);
-    draw_lcdcfg_btn(tft, theme, kLcdToPlus, "+", theme.accent_success);
-
-    tft.draw_text("Theme:", 150, 248, 2, theme.text_secondary, theme.bg_deep, TextDatum::MiddleLeft);
-    draw_lcdcfg_btn(tft, theme, kLcdThemePrev, "<", theme.accent_secondary);
-    draw_lcdcfg_btn(tft, theme, kLcdThemeNext, ">", theme.accent_secondary);
-    draw_neon_button(tft, theme, kLcdBack, "RETOUR", theme.accent_primary, false);
+    draw_tab_bar(tft, theme, PageId::LcdConfig, svc);
+    draw_sub_header(tft, theme, "ECRAN");
+    tft.fill_round_rect(kLcdTheme.x, kLcdTheme.y, kLcdTheme.w, kLcdTheme.h, 10, theme.bg_surface);
+    tft.draw_round_rect(kLcdTheme.x, kLcdTheme.y, kLcdTheme.w, kLcdTheme.h, 10, theme.border);
+    tft.draw_text("Theme", kLcdTheme.x + 12, kLcdTheme.center_y(), 2, theme.text_secondary, theme.bg_surface,
+                  TextDatum::MiddleLeft);
+    draw_flat_button(tft, theme, kLcdThemePrev, "<", theme.accent_secondary);
+    draw_flat_button(tft, theme, kLcdThemeNext, ">", theme.accent_secondary);
 
     s.lcd_last_field = -1;
     s.lcd_last_brightness = 255;
@@ -543,47 +489,30 @@ void page_lcdcfg_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
 
     const bool force_field = (s.selected_lcd_field != s.lcd_last_field);
     if (force_field || cfg.lcd.brightness != s.lcd_last_brightness) {
-        tft.fill_rect(30, 48, 220, 26, theme.bg_deep);
-        tft.draw_text("Luminosite LCD:", 30, 60, 2,
-                      (s.selected_lcd_field == 0) ? theme.accent_secondary : theme.text_secondary,
-                      theme.bg_deep, TextDatum::MiddleLeft);
-        draw_slider(tft, theme, kLcdBrSlider, static_cast<float>(cfg.lcd.brightness), 0.0f, 255.0f);
-
-        char br_str[8];
-        std::snprintf(br_str, sizeof(br_str), "%u", static_cast<unsigned>(cfg.lcd.brightness));
-        tft.fill_rect(kLcdBrVal.x, kLcdBrVal.y, kLcdBrVal.w, kLcdBrVal.h, theme.bg_deep);
-        tft.draw_text(br_str, kLcdBrVal.center_x(), kLcdBrVal.center_y(), 2,
-                      theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
+        char txt[8];
+        std::snprintf(txt, sizeof(txt), "%u", static_cast<unsigned>(cfg.lcd.brightness));
+        draw_slider_row(tft, theme, kLcdRows[0], "Luminosite", txt, static_cast<float>(cfg.lcd.brightness), 5.0f,
+                        255.0f, s.selected_lcd_field == 0, force_field);
         s.lcd_last_brightness = cfg.lcd.brightness;
     }
-
     if (force_field || cfg.lcd.timeout_ms != s.lcd_last_timeout_ms) {
-        tft.fill_rect(30, 138, 200, 26, theme.bg_deep);
-        tft.draw_text("Timeout LCD:", 30, 150, 2,
-                      (s.selected_lcd_field == 1) ? theme.accent_secondary : theme.text_secondary,
-                      theme.bg_deep, TextDatum::MiddleLeft);
         const int sec = std::clamp<int>(cfg.lcd.timeout_ms / 1000, 1, 61);
-        draw_slider(tft, theme, kLcdToSlider, static_cast<float>(sec), 1.0f, 61.0f);
-
-        tft.fill_rect(kLcdToVal.x, kLcdToVal.y, kLcdToVal.w, kLcdToVal.h, theme.bg_deep);
+        char txt[12];
         if (sec >= 61) {
-            tft.draw_text("ALWAYS", kLcdToVal.center_x(), kLcdToVal.center_y(), 2,
-                          theme.accent_success, theme.bg_deep, TextDatum::MiddleCenter);
-            draw_always_on_badge(tft, theme, true);
+            std::snprintf(txt, sizeof(txt), "Toujours");
         } else {
-            char sec_str[16];
-            std::snprintf(sec_str, sizeof(sec_str), "%ds", sec);
-            tft.draw_text(sec_str, kLcdToVal.center_x(), kLcdToVal.center_y(), 2,
-                          theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
-            draw_always_on_badge(tft, theme, false);
+            std::snprintf(txt, sizeof(txt), "%d s", sec);
         }
+        draw_slider_row(tft, theme, kLcdRows[1], "Veille", txt, static_cast<float>(sec), 1.0f, 61.0f,
+                        s.selected_lcd_field == 1, force_field);
         s.lcd_last_timeout_ms = cfg.lcd.timeout_ms;
     }
-
+    if (force_field) {
+        draw_focus_ring(tft, theme, kLcdTheme, s.selected_lcd_field == 2);
+    }
     if (cfg.lcd.theme_id != s.lcd_last_theme) {
-        tft.fill_rect(kLcdThemeName.x, kLcdThemeName.y, kLcdThemeName.w, kLcdThemeName.h, theme.bg_deep);
-        tft.draw_text(theme.name, kLcdThemeName.center_x(), kLcdThemeName.center_y(), 2,
-                      theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
+        tft.draw_text(theme.name, 278, kLcdTheme.center_y(), 2, theme.text_primary, theme.bg_surface,
+                      TextDatum::MiddleCenter);
         s.lcd_last_theme = cfg.lcd.theme_id;
     }
 
@@ -594,7 +523,10 @@ void page_lcdcfg_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
 
 bool page_lcdcfg_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, bool &theme_changed) {
     theme_changed = false;
-    if (kLcdBack.contains(x, y)) {
+    if (tab_bar_touch(x, y, PageId::LcdConfig, s, svc)) {
+        return true;
+    }
+    if (kRectSubBack.contains(x, y)) {
         request_page(s, PageId::Config);
         return true;
     }
@@ -632,57 +564,56 @@ bool page_lcdcfg_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, 
     snapshot_config(svc, s.scratch_cfg);
     const cfg::AppConfig &cfg = s.scratch_cfg;
 
-    if (kLcdBrMinus.contains(x, y)) {
-        s.selected_lcd_field = 0;
-        set_brightness(static_cast<int>(cfg.lcd.brightness) - 5);
-        return true;
-    }
-    if (kLcdBrPlus.contains(x, y)) {
-        s.selected_lcd_field = 0;
-        set_brightness(static_cast<int>(cfg.lcd.brightness) + 5);
-        return true;
-    }
-    if (kLcdBrSlider.contains(x, y)) {
-        s.selected_lcd_field = 0;
-        const float norm = std::clamp(
-            static_cast<float>(x - kLcdBrSlider.x) / static_cast<float>(kLcdBrSlider.w),
-            0.0f, 1.0f);
-        set_brightness(static_cast<int>(5.0f + norm * 250.0f));
-        return true;
-    }
-    if (kLcdToMinus.contains(x, y)) {
-        s.selected_lcd_field = 1;
-        set_timeout_sec(static_cast<int>(cfg.lcd.timeout_ms / 1000) - 1);
-        return true;
-    }
-    if (kLcdToPlus.contains(x, y)) {
-        s.selected_lcd_field = 1;
-        set_timeout_sec(static_cast<int>(cfg.lcd.timeout_ms / 1000) + 1);
-        return true;
-    }
-    if (kLcdToSlider.contains(x, y)) {
-        s.selected_lcd_field = 1;
-        const float norm = std::clamp(
-            static_cast<float>(x - kLcdToSlider.x) / static_cast<float>(kLcdToSlider.w),
-            0.0f, 1.0f);
-        set_timeout_sec(static_cast<int>(1.0f + norm * 60.0f));
+    for (int f = 0; f < 2; ++f) {
+        float norm = 0.0f;
+        const RowHit hit = slider_row_hit(kLcdRows[f], x, y, norm);
+        if (hit == RowHit::None) {
+            continue;
+        }
+        s.selected_lcd_field = f;
+        const int cur = (f == 0) ? static_cast<int>(cfg.lcd.brightness) : static_cast<int>(cfg.lcd.timeout_ms / 1000);
+        int next = cur;
+        if (hit == RowHit::Minus) {
+            next = cur - ((f == 0) ? 5 : 1);
+        } else if (hit == RowHit::Plus) {
+            next = cur + ((f == 0) ? 5 : 1);
+        } else if (hit == RowHit::Slider) {
+            next = static_cast<int>((f == 0) ? 5.0f + norm * 250.0f : 1.0f + norm * 60.0f);
+        } else {
+            return true;
+        }
+        s.touch_repeatable = true;
+        if (f == 0) {
+            set_brightness(next);
+        } else {
+            set_timeout_sec(next);
+        }
         return true;
     }
     if (kLcdThemePrev.contains(x, y) || kLcdThemeNext.contains(x, y)) {
-        const uint8_t next_theme = (cfg.lcd.theme_id == 0) ? 1U : 0U;
-        SemaphoreHandle_t mtx = svc.config->mutex();
-        if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
-            svc.config->config().lcd.theme_id = next_theme;
-            svc.config->mark_dirty(cfg::SaveMask::LcdCfg);
-            if (mtx != nullptr) {
-                xSemaphoreGive(mtx);
-            }
-        }
-        s.theme_id = static_cast<ThemeId>(next_theme);
+        s.selected_lcd_field = 2;
+        lcd_toggle_theme(s, svc);
         theme_changed = true;
         return true;
     }
     return false;
+}
+
+void lcd_toggle_theme(UiState &s, const UiServices &svc) {
+    if (svc.config == nullptr) {
+        return;
+    }
+    // Bascule à partir du thème affiché (la config peut ne pas encore le refléter)
+    const uint8_t next_theme = (s.theme_id == ThemeId::Classic) ? 1U : 0U;
+    SemaphoreHandle_t mtx = svc.config->mutex();
+    if (mtx == nullptr || xSemaphoreTake(mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        svc.config->config().lcd.theme_id = next_theme;
+        svc.config->mark_dirty(cfg::SaveMask::LcdCfg);
+        if (mtx != nullptr) {
+            xSemaphoreGive(mtx);
+        }
+    }
+    s.theme_id = static_cast<ThemeId>(next_theme);
 }
 
 // =============================================================================
@@ -691,7 +622,8 @@ bool page_lcdcfg_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, 
 void page_btinfo_begin(St7796Spi &tft, const UiTheme &theme, UiState &s,
                        const UiServices &svc, int64_t now_ms) {
     tft.fill_screen(theme.bg_deep);
-    draw_neon_button(tft, theme, kBtBack, "RETOUR", theme.accent_error, false);
+    draw_tab_bar(tft, theme, PageId::BluetoothInfo, svc);
+    draw_sub_header(tft, theme, "BLUETOOTH");
     s.btinfo_last_check_ms = 0;
     s.btinfo_last_conn = false;
     s.btinfo_last_ble = false;
@@ -741,7 +673,7 @@ void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
         }
     }
 
-    auto draw_fit = [&](int idx, const char *lbl, const char *val, uint16_t bg_ov, uint16_t val_ov) {
+    auto draw_fit = [&](int idx, const char *lbl, const char *val) {
         char clipped[20];
         std::snprintf(clipped, sizeof(clipped), "%.19s", val ? val : "");
         if (std::strlen(clipped) > 15) {
@@ -750,8 +682,7 @@ void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
             clipped[14] = '.';
             clipped[15] = '\0';
         }
-        draw_labeled_rect(tft, theme, bt_info_rect(idx), lbl, clipped,
-                          bg_ov, theme.text_secondary, val_ov, theme.border, 2, 2);
+        draw_param_card(tft, theme, bt_info_rect(idx), lbl, clipped, false);
     };
 
     const bool changed = (s.btinfo_last_conn != conn || s.btinfo_last_ble != ble ||
@@ -774,21 +705,53 @@ void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
     std::snprintf(s.btinfo_last_title, sizeof(s.btinfo_last_title), "%s", title);
     std::snprintf(s.btinfo_last_album, sizeof(s.btinfo_last_album), "%s", album);
 
-    draw_fit(0, "Statut:", conn ? "Connecte" : "Deconnecte",
-             conn ? theme.accent_success : theme.accent_error, kColorBlack);
-    draw_fit(1, "Nom BT:", cfg.bt_name[0] ? cfg.bt_name : CONFIG_DSPROAMP_BT_DEFAULT_NAME,
-             theme.bg_surface, theme.text_primary);
-    draw_fit(2, "Artiste:", artist, theme.bg_surface, theme.text_primary);
-    draw_fit(3, "Titre:", title, theme.bg_surface, theme.text_primary);
-    draw_fit(4, "Album:", album, theme.bg_surface, theme.text_primary);
+    {
+        const Rect r = bt_info_rect(0);
+        const uint16_t bg = conn ? theme.accent_success : theme.accent_error;
+        tft.fill_round_rect(r.x, r.y, r.w, r.h, 10, bg);
+        tft.draw_text("Statut", r.x + 10, r.y + 7, 1, kColorBlack, bg, TextDatum::TopLeft);
+        tft.draw_text(conn ? "Connecte" : "Deconnecte", r.center_x(), r.center_y() + 7, 2, kColorBlack, bg,
+                      TextDatum::MiddleCenter);
+    }
+    {
+        const Rect r = bt_info_rect(1);
+        const char *name = cfg.bt_name[0] ? cfg.bt_name : CONFIG_DSPROAMP_BT_DEFAULT_NAME;
+        const bool small = std::strlen(name) > 11;
+        char clipped[24];
+        std::snprintf(clipped, sizeof(clipped), "%.22s", name);
+        tft.fill_round_rect(r.x, r.y, r.w, r.h, 10, theme.bg_surface);
+        tft.draw_round_rect(r.x, r.y, r.w, r.h, 10, theme.border);
+        tft.draw_text("Nom BT", r.x + 10, r.y + 7, 1, theme.text_secondary, theme.bg_surface, TextDatum::TopLeft);
+        tft.draw_text(clipped, r.x + 10, r.center_y() + 7, small ? 1 : 2, theme.text_primary, theme.bg_surface,
+                      TextDatum::MiddleLeft);
+        const Rect e = bt_edit_rect();
+        tft.draw_round_rect(e.x, e.y, e.w, e.h, 14, theme.accent_secondary);
+        tft.draw_text("EDIT", e.center_x(), e.center_y(), 2, theme.accent_secondary, theme.bg_surface,
+                      TextDatum::MiddleCenter);
+    }
+    draw_fit(2, "Artiste", artist);
+    draw_fit(3, "Titre", title);
+    draw_fit(4, "Album", album);
 
     char link_buf[24];
     std::snprintf(link_buf, sizeof(link_buf), "BLE:%d SPP:%d", ble ? 1 : 0, spp ? 1 : 0);
-    draw_fit(5, mac, link_buf, theme.bg_surface, theme.text_primary);
+    draw_fit(5, mac, link_buf);
 }
 
-bool page_btinfo_touch(int16_t x, int16_t y, UiState &s) {
-    if (kBtBack.contains(x, y)) {
+void btinfo_edit_name(UiState &s, const UiServices &svc) {
+    snapshot_config(svc, s.scratch_cfg);
+    open_azerty_keyboard(s, s.scratch_cfg.bt_name, 20);
+}
+
+bool page_btinfo_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
+    if (tab_bar_touch(x, y, PageId::BluetoothInfo, s, svc)) {
+        return true;
+    }
+    if (bt_edit_rect().contains(x, y)) {
+        btinfo_edit_name(s, svc);
+        return true;
+    }
+    if (kRectSubBack.contains(x, y)) {
         request_page(s, PageId::Config);
         return true;
     }
@@ -798,26 +761,35 @@ bool page_btinfo_touch(int16_t x, int16_t y, UiState &s) {
 // =============================================================================
 // Page General
 // =============================================================================
-void page_general_begin(St7796Spi &tft, const UiTheme &theme, UiState &s) {
+void page_general_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     tft.fill_screen(theme.bg_deep);
-    tft.draw_text("GENERALE", St7796Spi::kWidth / 2, 25, 3,
-                  theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
+    draw_tab_bar(tft, theme, PageId::General, svc);
+    draw_sub_header(tft, theme, "GENERAL");
 
     const bool boot0 = hal::GpioCtrl::get_stm32_boot0();
     const bool spdif = hal::GpioCtrl::get_spdif_switch();
     const uint8_t hsb = gpio_get_level(pins::kStm32FrHsb) ? 1U : 0U;
     const uint8_t lsb = gpio_get_level(pins::kStm32FrLsb) ? 1U : 0U;
 
-    draw_checkbox(tft, theme, kGenBoot0, "Mode Boot STM32", boot0);
-    draw_checkbox(tft, theme, kGenSpdif, "Input SPDIF", spdif);
+    draw_switch_row(tft, theme, kGenBoot0, "Mode Boot STM32", boot0);
+    draw_switch_row(tft, theme, kGenSpdif, "Entree SPDIF", spdif);
     draw_led_indicator(tft, theme, kGenLeds[0], "IO34", hsb != 0);
     draw_led_indicator(tft, theme, kGenLeds[1], "IO35", lsb != 0);
-    draw_neon_button(tft, theme, kGenBack, "RETOUR", theme.accent_primary, false);
 
     s.gen_last_boot0 = boot0;
     s.gen_last_spdif = spdif;
     s.gen_last_hsb = hsb;
     s.gen_last_lsb = lsb;
+    s.gen_last_field = -1;
+    page_general_update(tft, theme, s);
+}
+
+void general_toggle(UiState &s) {
+    if (s.gen_field == 0) {
+        hal::GpioCtrl::toggle_stm32_boot0();
+    } else {
+        hal::GpioCtrl::set_spdif_switch(!hal::GpioCtrl::get_spdif_switch());
+    }
 }
 
 void page_general_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
@@ -827,11 +799,11 @@ void page_general_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
     const uint8_t lsb = gpio_get_level(pins::kStm32FrLsb) ? 1U : 0U;
 
     if (s.gen_last_boot0 != boot0) {
-        draw_checkbox(tft, theme, kGenBoot0, "Mode Boot STM32", boot0);
+        draw_switch_row(tft, theme, kGenBoot0, "Mode Boot STM32", boot0);
         s.gen_last_boot0 = boot0;
     }
     if (s.gen_last_spdif != spdif) {
-        draw_checkbox(tft, theme, kGenSpdif, "Input SPDIF", spdif);
+        draw_switch_row(tft, theme, kGenSpdif, "Entree SPDIF", spdif);
         s.gen_last_spdif = spdif;
     }
     if (s.gen_last_hsb != hsb) {
@@ -842,25 +814,26 @@ void page_general_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
         draw_led_indicator(tft, theme, kGenLeds[1], "IO35", lsb != 0);
         s.gen_last_lsb = lsb;
     }
+    if (s.gen_last_field != s.gen_field) {  // cadre télécommande (l'ancien d'abord : les cadres se touchent)
+        draw_focus_ring(tft, theme, kGenBoot0, false);
+        draw_focus_ring(tft, theme, kGenSpdif, false);
+        draw_focus_ring(tft, theme, (s.gen_field == 0) ? kGenBoot0 : kGenSpdif, true);
+        s.gen_last_field = s.gen_field;
+    }
 }
 
-bool page_general_touch(int16_t x, int16_t y, St7796Spi &tft, const UiTheme &theme, UiState &s) {
-    if (kGenBoot0.contains(x, y)) {
-        hal::GpioCtrl::toggle_stm32_boot0();
-        const bool boot0 = hal::GpioCtrl::get_stm32_boot0();
-        draw_checkbox(tft, theme, kGenBoot0, "Mode Boot STM32", boot0);
-        s.gen_last_boot0 = boot0;
+bool page_general_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
+    if (tab_bar_touch(x, y, PageId::General, s, svc)) {
         return true;
     }
-    if (kGenSpdif.contains(x, y)) {
-        const bool next_spdif = !hal::GpioCtrl::get_spdif_switch();
-        hal::GpioCtrl::set_spdif_switch(next_spdif);
-        draw_checkbox(tft, theme, kGenSpdif, "Input SPDIF", next_spdif);
-        s.gen_last_spdif = next_spdif;
-        return true;
-    }
-    if (kGenBack.contains(x, y)) {
+    if (kRectSubBack.contains(x, y)) {
         request_page(s, PageId::Config);
+        return true;
+    }
+    // L'affichage suit l'état réel des broches (page_general_update)
+    if (kGenBoot0.contains(x, y) || kGenSpdif.contains(x, y)) {
+        s.gen_field = kGenBoot0.contains(x, y) ? 0 : 1;
+        general_toggle(s);
         return true;
     }
     return false;

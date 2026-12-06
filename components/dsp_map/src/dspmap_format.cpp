@@ -131,7 +131,12 @@ ValidateError parse_and_validate_header(const uint8_t *buf, size_t buf_len, Ddmp
 
 ValidateError validate_ddmp(const uint8_t *buf, size_t buf_len,
                             DdmpHeader *out_hdr, uint16_t *out_record_count) {
-    if (buf == nullptr) {
+    return validate_ddmp_split(buf, buf, buf_len, out_hdr, out_record_count);
+}
+
+ValidateError validate_ddmp_split(const uint8_t *header, const uint8_t *buf, size_t buf_len,
+                                  DdmpHeader *out_hdr, uint16_t *out_record_count) {
+    if (header == nullptr || buf == nullptr) {
         return ValidateError::NullArg;
     }
     if (buf_len <= kHeaderSize) {
@@ -142,7 +147,7 @@ ValidateError validate_ddmp(const uint8_t *buf, size_t buf_len,
     }
 
     DdmpHeader hdr{};
-    ValidateError herr = parse_and_validate_header(buf, buf_len, hdr);
+    ValidateError herr = parse_and_validate_header(header, kHeaderSize, hdr);
     if (herr != ValidateError::Ok) {
         return herr;
     }
@@ -368,6 +373,20 @@ bool same_dsp_program(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b
             return false;
         }
     }
+}
+
+uint32_t program_digest(const uint8_t *buf, size_t len) {
+    if (buf == nullptr || len <= kHeaderSize) {
+        return 0;
+    }
+    uint32_t crc = crc32_update(0, buf + 20, 1);  // sample_rate_mode
+    size_t pos = kHeaderSize;
+    const uint8_t *rec = nullptr;
+    size_t rec_len = 0;
+    while (next_program_record(buf, len, pos, rec, rec_len)) {
+        crc = crc32_update(crc, rec, rec_len);
+    }
+    return crc;
 }
 
 void sanitize_name(const char (&raw_name)[32], char *out, size_t out_sz) {

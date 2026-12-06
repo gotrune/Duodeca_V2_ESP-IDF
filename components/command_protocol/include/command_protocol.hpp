@@ -6,6 +6,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "line_assembler.hpp"
 
 namespace dsproamp::audio {
 class AudioManager;
@@ -54,6 +55,8 @@ struct ParsedCommand {
 
 struct CommandMessage {
     CommandChannel source_channel = CommandChannel::Uart;
+    /** Ligne reçue trop longue (ignorée) : le répartiteur répond une erreur, payload vide. */
+    bool line_too_long = false;
     char payload[124] = {};
 };
 
@@ -105,6 +108,8 @@ public:
     CommandStats get_stats() const;
 
     esp_err_t process_line(CommandChannel channel, const char *line);
+    /** Répond "ERR: Ligne trop longue" sur le canal (ligne ignorée par l'assembleur). */
+    void report_line_too_long(CommandChannel channel);
     esp_err_t dispatch(CommandChannel channel, const ParsedCommand &cmd);
 
     /**
@@ -120,6 +125,7 @@ private:
 
     static void task_entry(void *arg);
     void task_loop();
+    void handle_message(const CommandMessage &msg);
     void init_uart_console();
     void poll_uart_rx();
     void drain_events();
@@ -143,8 +149,7 @@ private:
     mutable portMUX_TYPE stats_lock_ = portMUX_INITIALIZER_UNLOCKED;
     CommandStats stats_{};
 
-    char uart_rx_line_[124] = {};
-    size_t uart_rx_len_ = 0;
+    LineAssembler uart_lines_{};
     bool uart_driver_ready_ = false;
 };
 

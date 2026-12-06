@@ -88,12 +88,12 @@ dspmap,   data, 0x40,     0x3f0000, 0x10000,
 Les lignes ASCII (<= 120 caractères, terminées par `\n`) sont acceptées indifféremment sur **UART0** (115200 bauds), **BLE NUS** et **BT SPP**, et la réponse est renvoyée sur le canal d'origine (contrat complet dans [`../docs/06_PROTOCOLE_DSPMAP.md`](../docs/06_PROTOCOLE_DSPMAP.md)) :
 
 - **Transfert & cycle de vie d'une map `DDMP v2` (détails : `docs/06_PROTOCOLE_DSPMAP.md`) (`DSPMAP:`)** :
-  - `DSPMAP:BEGIN,<total_len>,<crc32_8hex>` → `DSPMAP:OK,BEGIN,48` (alloue le staging RAM, `64 < total_len <= 32768`).
+  - `DSPMAP:BEGIN,<total_len>,<crc32_8hex>` → `DSPMAP:OK,BEGIN,48` (efface un slot flash libre, aucun tampon en RAM, `64 < total_len <= 32768`).
   - `DSPMAP:DATA,<offset_dec>,<hex_bytes>` → `DSPMAP:OK,DATA,<offset_suivant>` (chunks <= 48 octets / 96 hex, idempotence sur le dernier chunk, ou `DSPMAP:ERR,DATA,OFFSET,<attendu>`).
   - `DSPMAP:END` → `DSPMAP:OK,END,<nb_records>,<nb_roles>` (valide longueur, CRC-32 global, CRC-32 en-tête/payload et structure des enregistrements).
   - `DSPMAP:LOAD` → `DSPMAP:OK,LOAD` (essai volatil en RAM DSP : mute TAS5760M, chargement ADAU1701 + table de rôles, réapplication EQ/délais/source/volume analogique, démute).
   - `DSPMAP:SAVE` → `DSPMAP:OK,SAVE,<seq>` (écriture atomique dans le slot flash A/B inactif et `use_flash = 1` en NVS).
-  - `DSPMAP:ABORT` → `DSPMAP:OK,ABORT` (annule le transfert en cours et libère le tampon RAM).
+  - `DSPMAP:ABORT` → `DSPMAP:OK,ABORT` (annule le transfert en cours).
   - `DSPMAP:DEFAULT` → `DSPMAP:OK,DEFAULT` (`use_flash = 0` en NVS et rechargement immédiat de la map d'usine intégrée).
   - `DSPMAP:INFO` → `DSPMAP:INFO,<builtin|flash|ram>,<nom>,<payload_crc_8hex>,<len>,<seq>,<roles>,<flash_valide_0_1>`.
 - **Mise à jour temps réel Safeload (`DSPPARAM:`)** :

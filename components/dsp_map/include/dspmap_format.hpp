@@ -117,6 +117,15 @@ ValidateError validate_ddmp(const uint8_t *buf, size_t buf_len,
                             DdmpHeader *out_hdr = nullptr,
                             uint16_t *out_record_count = nullptr);
 
+/**
+ * @brief Comme validate_ddmp, mais l'en-tête de 64 octets est lu dans `header` (copie en RAM)
+ *        et les enregistrements dans `buf` (map reçue en flash, dont les champs seq et
+ *        header_crc32 restent effacés tant qu'elle n'est pas enregistrée).
+ */
+ValidateError validate_ddmp_split(const uint8_t *header, const uint8_t *buf, size_t buf_len,
+                                  DdmpHeader *out_hdr = nullptr,
+                                  uint16_t *out_record_count = nullptr);
+
 /** @brief Localise params / META / DESIGN dans un buffer DDMP déjà validé. */
 void locate_records(const uint8_t *buf, size_t buf_len, DdmpLayout &out_layout);
 
@@ -134,6 +143,13 @@ void update_header_seq_and_crc(uint8_t *buf, size_t buf_len, uint32_t new_seq);
  *        et même sample_rate_mode. Seuls les paramètres, rôles et méta-données peuvent différer.
  */
 bool same_dsp_program(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len);
+
+/**
+ * @brief Empreinte (CRC-32) du programme DSP d'une map : sample_rate_mode et enregistrements
+ *        utilisés par same_dsp_program. Deux maps de même empreinte portent le même programme.
+ *        Permet de comparer avec la map active sans la garder en RAM.
+ */
+uint32_t program_digest(const uint8_t *buf, size_t len);
 
 /**
  * @brief Extrait un nom sans virgules ni caractères de contrôle pour DSPMAP:INFO.

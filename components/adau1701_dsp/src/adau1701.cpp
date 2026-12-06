@@ -506,7 +506,10 @@ size_t Adau1701Dsp::copy_roles(RoleEntry *out, size_t max_count) const {
 }
 
 esp_err_t Adau1701Dsp::load_ddmp_buffer(const uint8_t *ddmp_buf, size_t total_len) {
-    if (!ddmp_structure_ok(ddmp_buf, total_len)) {
+    // Toute la map est vérifiée avant d'écrire au DSP : un refus ne laisse pas un programme partiel
+    const DdmpCheck check = check_ddmp_records(ddmp_buf, total_len);
+    if (check != DdmpCheck::Ok) {
+        ESP_LOGE(kTag, "Map DDMP refusee avant chargement (code %u)", static_cast<unsigned>(check));
         return ESP_ERR_INVALID_ARG;
     }
     const uint16_t header_size = read_le16(ddmp_buf + 4 + 2);
@@ -557,8 +560,10 @@ esp_err_t Adau1701Dsp::load_ddmp_buffer(const uint8_t *ddmp_buf, size_t total_le
                                                                    static_cast<uint32_t>(p[3]));
                 }
             }
-        } else if (rec_type == kRecMeta || rec_type == kRecDesign) {
-            // Métadonnées et schéma embarqué : stockés pour les applis, rien à écrire au DSP
+        } else if (rec_type == kRecMeta || rec_type == kRecDesign || rec_type == kDdmpRecHmi ||
+                   rec_type == kDdmpRecCtrl) {
+            // Métadonnées, schéma, écran (HMI) et contrôles (CTRL) : lus par le service des maps
+            // et les applis, rien à écrire au DSP
         } else if (rec_type == kRecDelay) {  // DELAY
             if (word_size != 0 || rec_len != 2) {
                 err = ESP_ERR_INVALID_ARG;
@@ -751,10 +756,8 @@ esp_err_t Adau1701Dsp::set_delay_ms(uint8_t delay_cell, float delay_ms) {
     }
     const uint16_t rid = static_cast<uint16_t>(role_id::kDelay1 + (delay_cell - 1U));
 
-    const float clamped_ms = std::clamp(delay_ms, 0.0f, 280.0f);
-    int32_t ticks = std::clamp(
-        static_cast<int32_t>(clamped_ms * 0.001f * fs_hz_),
-        int32_t{0}, kMaxDelayTicks);
+    const double clamped_ms = std::clamp(static_cast<double>(delay_ms), 0.0, 280.0);
+    int32_t ticks = delay_ms_to_ticks(clamped_ms, static_cast<double>(fs_hz_));
 
     const bool locked = lock_dsp();
     esp_err_t err = ESP_ERR_NOT_SUPPORTED;
@@ -780,8 +783,7 @@ esp_err_t Adau1701Dsp::set_analog_volume_db(uint8_t channel_mask, float gain_db)
         return ESP_ERR_INVALID_ARG;
     }
     const float clamped_db = std::clamp(gain_db, -80.0f, 24.0f);
-    const float gain_lin = std::pow(10.0f, clamped_db / 20.0f);
-    const int32_t word = float_to_5_23(gain_lin);
+    const int32_t word = db_to_5_23(static_cast<double>(clamped_db));
 
     const bool locked = lock_dsp();
 
@@ -872,10 +874,8 @@ esp_err_t Adau1701Dsp::set_master_volume_db(float left_db, float right_db) {
         if (!find_role_unlocked(c.rid, &addr, nullptr) || addr >= kParamRamWords) {
             continue;
         }
-        int32_t word = 0;
-        if (std::isfinite(c.db) && c.db > kMasterMuteDb) {
-            word = float_to_5_23(std::pow(10.0f, std::min(c.db, 24.0f) / 20.0f));
-        }
+        // <= kMasterMuteDb (-120 dB) : mot nul (coupé)
+        const int32_t word = db_to_5_23(static_cast<double>(std::min(c.db, 24.0f)));
         const esp_err_t e = safeload_write_unlocked(addr, &word, 1);
         if (e == ESP_OK) {
             any_written = true;

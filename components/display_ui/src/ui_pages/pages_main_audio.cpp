@@ -1,4 +1,4 @@
-#include "ui_internal.hpp"
+#include "ui_widgets.hpp"
 #include "ui_map_view.hpp"
 
 #include <algorithm>
@@ -9,81 +9,24 @@
 namespace dsproamp::ui {
 
 namespace {
-constexpr Rect kRectsMain[8] = {
+constexpr Rect kRectsMain[5] = {
     {20, 30, 155, 55},   // 0: Source
     {20, 100, 155, 55},  // 1: Balance
     {180, 5, 220, 220},  // 2: Jauge Volume
     {415, 30, 52, 52},   // 3: Vol +
     {415, 140, 52, 52},  // 4: Vol -
-    {20, 250, 100, 50},  // 5: CONFIG
-    {180, 250, 130, 50}, // 6: EQ
-    {330, 250, 130, 50}, // 7: DELAY
 };
 
-constexpr Rect kRectsEq[8] = {
-    {20, 20, 440, 60},   // 0: Header EQ N + mini-courbe + switch
-    {20, 100, 200, 60},  // 1: Freq
-    {240, 100, 200, 60}, // 2: Gain
-    {20, 180, 200, 60},  // 3: Q
-    {240, 180, 200, 60}, // 4: Type
-    {20, 250, 120, 50},  // 5: RETOUR
-    {180, 250, 120, 50}, // 6: -
-    {340, 250, 120, 50}, // 7: +
-};
-
-constexpr Rect kRectsDelay[4] = {
-    {40, 20, 400, 65},   // 0: Delai 1 (Analogique)
-    {40, 95, 400, 65},   // 1: Delai 2 (Numerique 1)
-    {40, 170, 400, 65},  // 2: Delai 3 (Numerique 2)
-    {20, 250, 120, 50},  // 3: RETOUR
-};
-
-constexpr Rect kRectDelayToVol{340, 250, 120, 50};  // Page Delay : accès aux volumes analogiques
-
-constexpr Rect kRectsAVol[5] = {
-    {40, 30, 400, 85},    // 0: Volume analogique, emplacement 0 (G)
-    {40, 130, 400, 85},   // 1: Volume analogique, emplacement 1 (D)
-    {20, 250, 120, 50},   // 2: RETOUR
-    {180, 250, 120, 50},  // 3: LIER G/D
-    {340, 250, 120, 50},  // 4: DELAY (si la map a des délais)
-};
-
-/** @brief Libellé du bouton d'accueil menant aux délais / volumes analogiques. */
-const char *main_delay_btn_label() {
-    const UiMapView &mv = map_view();
-    return (mv.delay_count == 0 && mv.vol_count > 0) ? "VOLUME" : "DELAY";
-}
-
-bool avol_value(const UiServices &svc, int slot, float &out_db) {
-    const uint8_t ch = mv_vol_channel(slot);
-    return ch <= 1 && svc.audio != nullptr && svc.audio->analog_volume_db(ch, out_db);
-}
-
-void draw_avol_card(St7796Spi &tft, const UiTheme &theme, int slot, bool ok, float value_db,
-                    bool is_selected) {
-    const Rect &r = kRectsAVol[slot];
-    const uint16_t bg_col = is_selected ? theme.accent_primary : theme.bg_surface;
-    tft.fill_round_rect(r.x, r.y, r.w, r.h, 12, bg_col);
-    tft.draw_round_rect(r.x, r.y, r.w, r.h, 12, theme.border);
-    tft.draw_text(mv_vol_label(slot), r.x + 15, r.y + 14, 2, theme.text_primary, bg_col,
-                  TextDatum::TopLeft);
-    char val_str[16];
-    if (ok) {
-        std::snprintf(val_str, sizeof(val_str), "%+.1f dB", static_cast<double>(value_db));
-    } else {
-        std::snprintf(val_str, sizeof(val_str), "--");
+/** @brief Onglet visé par la télécommande sur l'accueil. */
+Tab main_focus_tab(const UiState &s) {
+    switch (s.selected_param) {
+        case param_id::kMainEq: return Tab::Eq;
+        case param_id::kMainFilters: return Tab::Filters;
+        case param_id::kMainComp: return Tab::Comp;
+        case param_id::kMainDelay: return Tab::Outputs;
+        case param_id::kMainConfig: return Tab::System;
+        default: return Tab::Count;
     }
-    tft.draw_text(val_str, static_cast<int16_t>(r.x + r.w - 15), static_cast<int16_t>(r.y + 12),
-                  2, theme.text_primary, bg_col, TextDatum::TopRight);
-    const Rect slider_rect{static_cast<int16_t>(r.x + 15), static_cast<int16_t>(r.y + 50),
-                           static_cast<int16_t>(r.w - 30), 20};
-    draw_slider(tft, theme, slider_rect, ok ? value_db : cfg::kAnalogVolMinDb,
-                cfg::kAnalogVolMinDb, cfg::kAnalogVolMaxDb);
-}
-
-void draw_avol_link_button(St7796Spi &tft, const UiTheme &theme, bool linked) {
-    draw_neon_button(tft, theme, kRectsAVol[3], linked ? "G+D LIES" : "G / D", theme.accent_secondary,
-                     linked);
 }
 
 GaugeConfig make_vol_gauge(const UiTheme &theme) {
@@ -103,31 +46,6 @@ GaugeConfig make_vol_gauge(const UiTheme &theme) {
     };
 }
 
-/** @brief Carte du délai n° `index` de la map active (libellé et maximum de la map). */
-void draw_delay_card(St7796Spi &tft, const UiTheme &theme, int index,
-                     float value_ms, bool is_selected, float max_ms) {
-    const Rect &r = kRectsDelay[index];
-    const uint16_t bg_col = is_selected ? theme.accent_primary : theme.bg_surface;
-
-    tft.fill_round_rect(r.x, r.y, r.w, r.h, 12, bg_col);
-    tft.draw_round_rect(r.x, r.y, r.w, r.h, 12, theme.border);
-    tft.draw_text(mv_delay_label(index), r.x + 15, r.y + 14, 1, theme.text_primary, bg_col,
-                  TextDatum::TopLeft);
-
-    char val_str[16];
-    std::snprintf(val_str, sizeof(val_str), "%.1f ms", static_cast<double>(value_ms));
-    tft.draw_text(val_str, static_cast<int16_t>(r.x + r.w - 15), static_cast<int16_t>(r.y + 12),
-                  2, theme.text_primary, bg_col, TextDatum::TopRight);
-
-    const Rect slider_rect{static_cast<int16_t>(r.x + 15), static_cast<int16_t>(r.y + 40),
-                           static_cast<int16_t>(r.w - 30), 20};
-    draw_slider(tft, theme, slider_rect, value_ms, 0.0f, max_ms);
-}
-
-float delay_value(const cfg::AppConfig &cfg, int slot) {
-    const uint8_t cell = mv_delay_cell(slot);
-    return (cell >= 1 && cell <= 3) ? cfg.delays_ms[cell - 1] : 0.0f;
-}
 }  // namespace
 
 // =============================================================================
@@ -195,12 +113,7 @@ void page_main_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiS
     draw_icon_button(tft, theme, kRectsMain[3], "+", theme.accent_secondary, false);
     draw_icon_button(tft, theme, kRectsMain[4], "-", theme.accent_secondary, false);
 
-    draw_neon_button(tft, theme, kRectsMain[5], "CONFIG", theme.accent_primary,
-                     s.selected_param == param_id::kMainConfig);
-    draw_neon_button(tft, theme, kRectsMain[6], "EQ", theme.accent_success,
-                     s.selected_param == param_id::kMainEq);
-    draw_neon_button(tft, theme, kRectsMain[7], main_delay_btn_label(), theme.accent_error,
-                     s.selected_param == param_id::kMainDelay);
+    draw_tab_bar(tft, theme, PageId::Main, svc, main_focus_tab(s));
 
     // La jauge vient d'être dessinée avec la valeur et la sélection courantes ;
     // forcer les champs dynamiques (Source, Balance, BT) au premier tick update.
@@ -212,9 +125,7 @@ void page_main_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiS
     s.main_last_bt_text[0] = '\0';
     s.main_last_bt_conn = false;
     s.main_last_playing = false;
-    s.main_last_hl_cfg = (s.selected_param == param_id::kMainConfig);
-    s.main_last_hl_eq = (s.selected_param == param_id::kMainEq);
-    s.main_last_hl_delay = (s.selected_param == param_id::kMainDelay);
+    s.main_last_focus = static_cast<int>(main_focus_tab(s));
 
     page_main_update(tft, theme, s, svc);
 }
@@ -332,25 +243,17 @@ void page_main_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const Ui
         }
     }
 
-    const bool hl_cfg = (s.selected_param == param_id::kMainConfig);
-    const bool hl_eq = (s.selected_param == param_id::kMainEq);
-    const bool hl_del = (s.selected_param == param_id::kMainDelay);
-
-    if (hl_cfg != s.main_last_hl_cfg) {
-        draw_neon_button(tft, theme, kRectsMain[5], "CONFIG", theme.accent_primary, hl_cfg);
-        s.main_last_hl_cfg = hl_cfg;
-    }
-    if (hl_eq != s.main_last_hl_eq) {
-        draw_neon_button(tft, theme, kRectsMain[6], "EQ", theme.accent_success, hl_eq);
-        s.main_last_hl_eq = hl_eq;
-    }
-    if (hl_del != s.main_last_hl_delay) {
-        draw_neon_button(tft, theme, kRectsMain[7], main_delay_btn_label(), theme.accent_error, hl_del);
-        s.main_last_hl_delay = hl_del;
+    const int focus = static_cast<int>(main_focus_tab(s));
+    if (focus != s.main_last_focus) {
+        draw_tab_bar(tft, theme, PageId::Main, svc, main_focus_tab(s));
+        s.main_last_focus = focus;
     }
 }
 
 bool page_main_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
+    if (tab_bar_touch(x, y, PageId::Main, s, svc)) {
+        return true;
+    }
     snapshot_config(svc, s.scratch_cfg);
     const cfg::AppConfig &cfg = s.scratch_cfg;
 
@@ -374,6 +277,7 @@ bool page_main_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
         return true;
     }
     if (kRectsMain[3].contains(x, y)) {
+        s.touch_repeatable = true;
         if (svc.audio != nullptr) {
             const float v = std::min(cfg.volume_general_db + 0.5f, 24.0f);
             svc.audio->set_volume_balance(v, cfg.balance_db);
@@ -381,288 +285,323 @@ bool page_main_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
         return true;
     }
     if (kRectsMain[4].contains(x, y)) {
+        s.touch_repeatable = true;
         if (svc.audio != nullptr) {
             const float v = std::max(cfg.volume_general_db - 0.5f, -103.5f);
             svc.audio->set_volume_balance(v, cfg.balance_db);
         }
         return true;
     }
-    if (kRectsMain[5].contains(x, y)) {
-        request_page(s, PageId::Config);
-        return true;
-    }
-    if (kRectsMain[6].contains(x, y)) {
-        if (map_view().band_count > 0) request_page(s, PageId::Eq);  // map sans EQ : rien à régler
-        return true;
-    }
-    if (kRectsMain[7].contains(x, y)) {
-        const PageId next = delay_or_volume_page();  // délais, sinon volumes analogiques
-        if (next != PageId::Main) request_page(s, next);
-        return true;
-    }
     return false;
 }
 
 // =============================================================================
-// Page EQ
+// Page EQ (bandes utilisateur 1..12 de la map)
 // =============================================================================
-void page_eq_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
-    if (!mv_has_band(s.current_eq_index)) {
-        s.current_eq_index = mv_first_band();
+namespace {
+
+constexpr Rect kEqCurve{10, 8, 460, 104};
+constexpr Rect kEqToggle{8, 216, 60, 42};
+constexpr Rect kEqMinus{250, 214, 104, 44};
+constexpr Rect kEqPlus{366, 214, 104, 44};
+constexpr const char *kEqCardLabels[4] = {"Freq", "Gain", "Q", "Type"};
+
+Rect eq_card(int i) { return Rect{static_cast<int16_t>(10 + i * 116), 158, 110, 50}; }
+
+/** @brief Vignette de la n-ième bande affichée. */
+Rect eq_chip(int pos, int count) {
+    const int16_t step = static_cast<int16_t>(std::min(76, 460 / std::max(1, count)));
+    return Rect{static_cast<int16_t>(10 + pos * step), 118, static_cast<int16_t>(step - 3), 34};
+}
+
+void eq_value_text(const dsp::EqBandConfig &b, int card, char (&out)[16]) {
+    const uint8_t t = static_cast<uint8_t>(b.filter_type);
+    switch (card) {
+        case 0: std::snprintf(out, sizeof(out), "%d Hz", static_cast<int>(b.freq)); break;
+        case 1: std::snprintf(out, sizeof(out), "%+.1f dB", static_cast<double>(b.boost)); break;
+        case 2: std::snprintf(out, sizeof(out), "%.2f", static_cast<double>(b.Q)); break;
+        default: std::snprintf(out, sizeof(out), "%s", (t < 12) ? kFilterTypeNames[t] : "?"); break;
     }
+}
 
+void draw_eq_chips(St7796Spi &tft, const UiTheme &theme, const cfg::AppConfig &cfg, uint8_t current) {
+    const int count = mv_band_count(kGroupEq);
+    int pos = 0;
+    for (uint8_t k = 1; k <= dsp::kNumUserEqBands; ++k) {
+        if (!mv_has_band(k, kGroupEq)) {
+            continue;
+        }
+        const Rect r = eq_chip(pos++, count);
+        const bool cur = (k == current);
+        const bool on = (cfg.eq_bands[k].state == dsp::EqState::On);
+        const uint16_t bg = cur ? theme.accent_primary : theme.bg_surface;
+        tft.fill_round_rect(r.x, r.y, r.w, r.h, 8, bg);
+        tft.draw_round_rect(r.x, r.y, r.w, r.h, 8, on ? theme.accent_success : theme.border);
+        char num[4];
+        std::snprintf(num, sizeof(num), "%u", static_cast<unsigned>(k));
+        tft.draw_text(num, r.center_x(), r.center_y(), 2,
+                      cur ? kColorBlack : (on ? theme.text_primary : theme.text_muted), bg,
+                      TextDatum::MiddleCenter);
+    }
+}
+
+}  // namespace
+
+void eq_adjust(UiState &s, const UiServices &svc, int dir) {
+    const uint8_t idx = s.current_eq_index;
+    if (dir == 0 || !mv_has_band(idx, kGroupEq)) {
+        return;
+    }
+    if (s.selected_eq_param == 0) {
+        s.current_eq_index = mv_step_band(idx, dir, kGroupEq);  // bandes présentes dans la map
+        return;
+    }
+    snapshot_config(svc, s.scratch_cfg);
+    band_param_adjust(svc, idx, s.selected_eq_param, dir, s.scratch_cfg.eq_bands[idx]);
+}
+
+void page_eq_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     tft.fill_screen(theme.bg_deep);
-    draw_glass_panel(tft, theme, kRectsEq[0], mv_band_label(s.current_eq_index), false);
-    draw_glass_panel_with_value(tft, theme, kRectsEq[1], "Freq:", "1000 Hz", false);
-    draw_glass_panel_with_value(tft, theme, kRectsEq[2], "Gain:", "0.0 dB", false);
-    draw_glass_panel_with_value(tft, theme, kRectsEq[3], "Q:", "1.00", false);
-    draw_glass_panel_with_value(tft, theme, kRectsEq[4], "Type:", "Peaking", false);
-    draw_icon_button(tft, theme, kRectsEq[5], "RETOUR", theme.accent_primary, false);
-    draw_icon_button(tft, theme, kRectsEq[6], "-", theme.accent_secondary, false);
-    draw_icon_button(tft, theme, kRectsEq[7], "+", theme.accent_success, false);
-
+    draw_tab_bar(tft, theme, PageId::Eq, svc);
+    draw_flat_button(tft, theme, kEqMinus, "-", theme.accent_secondary);
+    draw_flat_button(tft, theme, kEqPlus, "+", theme.accent_secondary);
     s.eq_last_idx = 255;
-    s.eq_last_freq = -999.0f;
-    s.eq_last_gain = -999.0f;
-    s.eq_last_q = -999.0f;
-    s.eq_last_type = 255;
-    s.eq_last_enabled = false;
-    s.eq_last_band_sel = false;
-    s.eq_last_freq_sel = false;
-    s.eq_last_gain_sel = false;
-    s.eq_last_q_sel = false;
-    s.eq_last_type_sel = false;
-
     page_eq_update(tft, theme, s, svc);
 }
 
 void page_eq_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
+    if (!mv_has_band(s.current_eq_index, kGroupEq)) {
+        s.current_eq_index = mv_first_band(kGroupEq);
+    }
     const uint8_t idx = s.current_eq_index;
-    if (idx == 0 || idx >= dsp::kNumEqBands) {
+    if (idx == 0 || idx >= dsp::kNumEqBands || !snapshot_config(svc, s.scratch_cfg)) {
         return;
     }
-    snapshot_config(svc, s.scratch_cfg);
     const cfg::AppConfig &cfg = s.scratch_cfg;
-    const auto &b = cfg.eq_bands[idx];
+    const dsp::EqBandConfig &b = cfg.eq_bands[idx];
     const bool enabled = (b.state == dsp::EqState::On);
     const uint8_t ftype = static_cast<uint8_t>(b.filter_type);
+    const bool first = (s.eq_last_idx == 255);
+    const bool band_changed = (s.eq_last_idx != idx);
+    const bool state_changed = band_changed || (s.eq_last_enabled != enabled);
+    const bool sel_changed = first || (s.eq_last_sel != s.selected_eq_param);
+    const bool changed[4] = {band_changed || s.eq_last_freq != b.freq, band_changed || s.eq_last_gain != b.boost,
+                             band_changed || s.eq_last_q != b.Q, band_changed || s.eq_last_type != ftype};
 
-    const bool band_sel = (s.selected_param == param_id::kEqBand);
-    const bool freq_sel = (s.selected_param == param_id::kEqFreq);
-    const bool gain_sel = (s.selected_param == param_id::kEqGain);
-    const bool q_sel = (s.selected_param == param_id::kEqQ);
-    const bool type_sel = (s.selected_param == param_id::kEqType);
-
-    const bool band_changed = (s.eq_last_idx != idx || s.eq_last_band_sel != band_sel ||
-                               s.eq_last_enabled != enabled);
-    const bool param_changed = (s.eq_last_freq != b.freq || s.eq_last_gain != b.boost ||
-                                s.eq_last_q != b.Q || s.eq_last_type != ftype);
-
-    if (band_changed || param_changed) {
-        // Libellé de la bande dans la map active (« EQ 3 », « PH Ampli 1 », « Salon 2 »…)
-        draw_glass_panel(tft, theme, kRectsEq[0], mv_band_label(idx), band_sel);
-
-        const int16_t sw_x = static_cast<int16_t>(kRectsEq[0].x + kRectsEq[0].w - 64);
-        const int16_t sw_y = static_cast<int16_t>(kRectsEq[0].y + (kRectsEq[0].h - 26) / 2);
-        draw_toggle_switch(tft, theme, sw_x, sw_y, enabled);
-
-        const Rect curve_rect{static_cast<int16_t>(kRectsEq[0].x + 210),
-                              static_cast<int16_t>(kRectsEq[0].y + 6),
-                              165, 48};
-        draw_eq_mini_curve(tft, theme, curve_rect, cfg, idx);
-
-        s.eq_last_idx = idx;
-        s.eq_last_band_sel = band_sel;
-        s.eq_last_enabled = enabled;
+    if (state_changed) {
+        draw_eq_chips(tft, theme, cfg, idx);
+        draw_toggle_switch(tft, theme, 14, 224, enabled);
     }
-
-    if (s.eq_last_freq != b.freq || s.eq_last_freq_sel != freq_sel) {
-        char buf[16];
-        std::snprintf(buf, sizeof(buf), "%d Hz", static_cast<int>(b.freq));
-        draw_glass_panel_with_value(tft, theme, kRectsEq[1], "Freq:", buf, freq_sel, 2);
-        s.eq_last_freq = b.freq;
-        s.eq_last_freq_sel = freq_sel;
+    if (band_changed || sel_changed) {
+        char name[20];
+        std::snprintf(name, sizeof(name), "%-14.14s", mv_band_label(idx));
+        tft.draw_text(name, 74, 237, 2, (s.selected_eq_param <= 1) ? theme.accent_primary : theme.text_secondary,
+                      theme.bg_deep, TextDatum::MiddleLeft);
     }
-
-    if (s.eq_last_gain != b.boost || s.eq_last_gain_sel != gain_sel) {
-        char buf[16];
-        std::snprintf(buf, sizeof(buf), "%.1f dB", static_cast<double>(b.boost));
-        draw_glass_panel_with_value(tft, theme, kRectsEq[2], "Gain:", buf, gain_sel, 2);
-        s.eq_last_gain = b.boost;
-        s.eq_last_gain_sel = gain_sel;
+    static constexpr int kCardParam[4] = {2, 3, 4, 5};
+    bool curve = state_changed;
+    for (int i = 0; i < 4; ++i) {
+        curve = curve || changed[i];
+        if (changed[i] || sel_changed) {
+            char txt[16];
+            eq_value_text(b, i, txt);
+            draw_param_card(tft, theme, eq_card(i), kEqCardLabels[i], txt, s.selected_eq_param == kCardParam[i]);
+        }
     }
-
-    if (s.eq_last_q != b.Q || s.eq_last_q_sel != q_sel) {
-        char buf[16];
-        std::snprintf(buf, sizeof(buf), "%.2f", static_cast<double>(b.Q));
-        draw_glass_panel_with_value(tft, theme, kRectsEq[3], "Q:", buf, q_sel, 2);
-        s.eq_last_q = b.Q;
-        s.eq_last_q_sel = q_sel;
+    if (curve) {
+        draw_response_curve(tft, theme, kEqCurve, cfg, CurveMode::Eq, 0, 0, idx, first);
     }
-
-    if (s.eq_last_type != ftype || s.eq_last_type_sel != type_sel) {
-        const char *name = (ftype < 12) ? kFilterTypeNames[ftype] : "?";
-        draw_glass_panel_with_value(tft, theme, kRectsEq[4], "Type:", name, type_sel, 2);
-        s.eq_last_type = ftype;
-        s.eq_last_type_sel = type_sel;
-    }
+    s.eq_last_idx = idx;
+    s.eq_last_enabled = enabled;
+    s.eq_last_freq = b.freq;
+    s.eq_last_gain = b.boost;
+    s.eq_last_q = b.Q;
+    s.eq_last_type = ftype;
+    s.eq_last_sel = s.selected_eq_param;
 }
 
 bool page_eq_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
-    if (kRectsEq[5].contains(x, y)) {
-        request_page(s, PageId::Main);
+    if (tab_bar_touch(x, y, PageId::Eq, s, svc)) {
         return true;
     }
-    if (kRectsEq[6].contains(x, y)) {
-        s.current_eq_index = mv_step_band(s.current_eq_index, -1);
-        return true;
-    }
-    if (kRectsEq[7].contains(x, y)) {
-        s.current_eq_index = mv_step_band(s.current_eq_index, +1);
-        return true;
-    }
-
     const uint8_t idx = s.current_eq_index;
-    if (idx == 0 || idx >= dsp::kNumEqBands || !mv_has_band(idx)) {
+    if (idx == 0 || idx >= dsp::kNumEqBands || !mv_has_band(idx, kGroupEq)) {
         return false;
+    }
+    const int count = mv_band_count(kGroupEq);
+    int pos = 0;
+    for (uint8_t k = 1; k <= dsp::kNumUserEqBands; ++k) {
+        if (mv_has_band(k, kGroupEq) && eq_chip(pos++, count).contains(x, y)) {
+            s.current_eq_index = k;
+            return true;
+        }
+    }
+    if (kEqMinus.contains(x, y) || kEqPlus.contains(x, y)) {
+        s.touch_repeatable = (s.selected_eq_param >= 2 && s.selected_eq_param <= 4);
+        eq_adjust(s, svc, kEqPlus.contains(x, y) ? +1 : -1);
+        return true;
     }
     snapshot_config(svc, s.scratch_cfg);
     dsp::EqBandConfig band = s.scratch_cfg.eq_bands[idx];
-
-    if (kRectsEq[0].contains(x, y)) {
+    if (kEqToggle.contains(x, y)) {
         band.state = (band.state == dsp::EqState::On) ? dsp::EqState::Off : dsp::EqState::On;
         if (svc.audio != nullptr) {
             svc.audio->apply_eq_band(idx, band);
         }
-        s.selected_param = param_id::kEqBand;
-        s.selected_eq_param = 0;
         return true;
     }
-    if (kRectsEq[1].contains(x, y)) {
-        char buf[12];
-        std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(band.freq));
-        s.selected_param = param_id::kEqFreq;
-        s.selected_eq_param = 2;
-        open_numeric_keypad(s, "Frequence", KeypadTarget::EqFreq, idx, buf, 5, false, false, PageId::Eq);
-        return true;
-    }
-    if (kRectsEq[2].contains(x, y)) {
-        char buf[12];
-        std::snprintf(buf, sizeof(buf), "%.1f", static_cast<double>(band.boost));
-        s.selected_param = param_id::kEqGain;
-        s.selected_eq_param = 3;
-        open_numeric_keypad(s, "Gain", KeypadTarget::EqGain, idx, buf, 5, true, true, PageId::Eq);
-        return true;
-    }
-    if (kRectsEq[3].contains(x, y)) {
-        char buf[12];
-        std::snprintf(buf, sizeof(buf), "%.2f", static_cast<double>(band.Q));
-        s.selected_param = param_id::kEqQ;
-        s.selected_eq_param = 4;
-        open_numeric_keypad(s, "Q", KeypadTarget::EqQ, idx, buf, 4, true, false, PageId::Eq);
-        return true;
-    }
-    if (kRectsEq[4].contains(x, y)) {
-        const uint8_t next_t = static_cast<uint8_t>((static_cast<uint8_t>(band.filter_type) + 1U) % 12U);
-        band.filter_type = static_cast<dsp::FilterType>(next_t);
-        if (svc.audio != nullptr) {
-            svc.audio->apply_eq_band(idx, band);
+    for (int i = 0; i < 4; ++i) {
+        if (!eq_card(i).contains(x, y)) {
+            continue;
         }
-        s.selected_param = param_id::kEqType;
-        s.selected_eq_param = 5;
+        const int param = i + 2;
+        if (s.selected_eq_param != param) {
+            s.selected_eq_param = param;  // 1er toucher : sélection
+            return true;
+        }
+        char buf[12];  // 2e toucher : saisie au clavier (type suivant pour « Type »)
+        if (i == 0) {
+            std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(band.freq));
+            open_numeric_keypad(s, "Frequence", KeypadTarget::EqFreq, idx, buf, 5, false, false, PageId::Eq);
+        } else if (i == 1) {
+            std::snprintf(buf, sizeof(buf), "%.1f", static_cast<double>(band.boost));
+            open_numeric_keypad(s, "Gain", KeypadTarget::EqGain, idx, buf, 5, true, true, PageId::Eq);
+        } else if (i == 2) {
+            std::snprintf(buf, sizeof(buf), "%.2f", static_cast<double>(band.Q));
+            open_numeric_keypad(s, "Q", KeypadTarget::EqQ, idx, buf, 4, true, false, PageId::Eq);
+        } else {
+            band_param_adjust(svc, idx, 5, +1, band);
+        }
         return true;
     }
     return false;
 }
 
 // =============================================================================
-// Page Delay
+// Onglet Sorties : délais et volumes analogiques
 // =============================================================================
-void page_delay_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
-    snapshot_config(svc, s.scratch_cfg);
-    const cfg::AppConfig &cfg = s.scratch_cfg;
+namespace {
 
+constexpr Rect kOutSegs{10, 8, 460, 36};
+constexpr const char *kOutSegLabels[2] = {"DELAIS", "VOLUMES"};
+constexpr Rect kDelayRows[3] = {{10, 54, 460, 62}, {10, 124, 460, 62}, {10, 194, 460, 62}};
+constexpr Rect kAVolRows[2] = {{10, 54, 460, 73}, {10, 135, 460, 73}};
+constexpr Rect kAVolLink{13, 217, 454, 40};
+int s_out_ring = -1;  // cadre télécommande du sélecteur DELAIS / VOLUMES
+
+void draw_out_segments(St7796Spi &tft, const UiTheme &theme, int active) {
+    s_out_ring = -1;
+    const UiMapView &mv = map_view();
+    const uint8_t enabled = static_cast<uint8_t>((mv.delay_count > 0 ? 0x01 : 0) | (mv.vol_count > 0 ? 0x02 : 0));
+    draw_segments(tft, theme, kOutSegs, kOutSegLabels, 2, active, enabled);
+}
+
+void draw_out_ring(St7796Spi &tft, const UiTheme &theme, const UiState &s) {
+    const int on = s.out_seg_focus ? 1 : 0;
+    if (on != s_out_ring) {
+        draw_focus_ring(tft, theme, kOutSegs, on == 1);
+        s_out_ring = on;
+    }
+}
+
+bool out_segments_touch(int16_t x, int16_t y, int active, UiState &s) {
+    const int seg = segments_hit(kOutSegs, 2, x, y);
+    if (seg < 0) {
+        return false;
+    }
+    if (seg != active) {
+        if (seg == 0 && map_view().delay_count > 0) request_page(s, PageId::Delay);
+        if (seg == 1 && map_view().vol_count > 0) request_page(s, PageId::AnalogVolume);
+    }
+    return true;
+}
+
+float delay_value(const cfg::AppConfig &cfg, int slot) {
+    const uint8_t cell = mv_delay_cell(slot);
+    return (cell >= 1 && cell <= 3) ? cfg.delays_ms[cell - 1] : 0.0f;
+}
+
+bool avol_value(const UiServices &svc, int slot, float &out_db) {
+    const uint8_t ch = mv_vol_channel(slot);
+    return ch <= 1 && svc.audio != nullptr && svc.audio->analog_volume_db(ch, out_db);
+}
+
+void draw_avol_link_button(St7796Spi &tft, const UiTheme &theme, bool linked) {
+    draw_neon_button(tft, theme, kAVolLink, linked ? "G + D LIES" : "G / D SEPARES", theme.accent_secondary,
+                     linked);
+}
+
+}  // namespace
+
+void page_delay_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     if (s.selected_param >= param_id::kDelay1 && s.selected_param <= param_id::kDelay3) {
         s.selected_delay_index = s.selected_param - param_id::kDelay1;
     } else {
         s.selected_delay_index = 0;
         s.selected_param = param_id::kDelay1;
     }
-
-    const int n = map_view().delay_count;
-    if (s.selected_delay_index >= n) {
+    if (s.selected_delay_index >= map_view().delay_count) {
         s.selected_delay_index = 0;
         s.selected_param = param_id::kDelay1;
     }
     tft.fill_screen(theme.bg_deep);
-    for (int i = 0; i < n; ++i) {
-        draw_delay_card(tft, theme, i, delay_value(cfg, i), (i == s.selected_delay_index),
-                        mv_delay_max_ms(i, cfg.framerate));
-        s.delay_last_vals[i] = delay_value(cfg, i);
-    }
-    draw_neon_button(tft, theme, kRectsDelay[3], "RETOUR", theme.accent_primary, false);
-    if (map_view().vol_count > 0) {
-        draw_neon_button(tft, theme, kRectDelayToVol, "VOL ANA", theme.accent_secondary, false);
-    }
-    s.delay_last_fs = cfg.framerate;
-    s.delay_last_sel = s.selected_delay_index;
+    draw_tab_bar(tft, theme, PageId::Delay, svc);
+    draw_out_segments(tft, theme, 0);
+    s.delay_last_sel = -2;
+    page_delay_update(tft, theme, s, svc);
 }
 
 void page_delay_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     snapshot_config(svc, s.scratch_cfg);
     const cfg::AppConfig &cfg = s.scratch_cfg;
-
-    const bool fs_changed = (cfg.framerate != s.delay_last_fs);
-    const bool sel_changed = (s.selected_delay_index != s.delay_last_sel);
+    const int sel = s.out_seg_focus ? -1 : s.selected_delay_index;
+    const bool full = (cfg.framerate != s.delay_last_fs) || (sel != s.delay_last_sel);
     for (int i = 0; i < map_view().delay_count; ++i) {
         const float v = delay_value(cfg, i);
-        if (fs_changed || sel_changed || s.delay_last_vals[i] != v) {
-            draw_delay_card(tft, theme, i, v, (i == s.selected_delay_index),
-                            mv_delay_max_ms(i, cfg.framerate));
+        if (full || s.delay_last_vals[i] != v) {
+            char txt[16];
+            std::snprintf(txt, sizeof(txt), "%.1f ms", static_cast<double>(v));
+            draw_slider_row(tft, theme, kDelayRows[i], mv_delay_label(i), txt, v, 0.0f,
+                            mv_delay_max_ms(i, cfg.framerate), i == sel, full);
             s.delay_last_vals[i] = v;
         }
     }
+    draw_out_ring(tft, theme, s);
     s.delay_last_fs = cfg.framerate;
-    s.delay_last_sel = s.selected_delay_index;
+    s.delay_last_sel = sel;
 }
 
-bool page_delay_touch(int16_t x, int16_t y, St7796Spi &tft, const UiTheme &theme,
-                      UiState &s, const UiServices &svc) {
-    if (kRectsDelay[3].contains(x, y)) {
-        request_page(s, PageId::Main);
+bool page_delay_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
+    if (tab_bar_touch(x, y, PageId::Delay, s, svc) || out_segments_touch(x, y, 0, s)) {
         return true;
     }
-    if (map_view().vol_count > 0 && kRectDelayToVol.contains(x, y)) {
-        request_page(s, PageId::AnalogVolume);
-        return true;
-    }
-
     for (int i = 0; i < map_view().delay_count; ++i) {
-        if (kRectsDelay[i].contains(x, y)) {
-            s.selected_delay_index = i;
-            s.selected_param = param_id::kDelay1 + i;
-
-            const Rect slider_rect{static_cast<int16_t>(kRectsDelay[i].x + 15),
-                                   static_cast<int16_t>(kRectsDelay[i].y + 40),
-                                   static_cast<int16_t>(kRectsDelay[i].w - 30), 20};
-            if (slider_rect.contains(x, y) && svc.audio != nullptr) {
-                snapshot_config(svc, s.scratch_cfg);
-                const float norm = std::clamp(
-                    static_cast<float>(x - slider_rect.x) / static_cast<float>(slider_rect.w),
-                    0.0f, 1.0f);
-                const float new_ms = norm * mv_delay_max_ms(i, s.scratch_cfg.framerate);
-                svc.audio->set_delay_ms(mv_delay_cell(i), new_ms);
-            }
-            page_delay_update(tft, theme, s, svc);
+        float norm = 0.0f;
+        const RowHit hit = slider_row_hit(kDelayRows[i], x, y, norm);
+        if (hit == RowHit::None) {
+            continue;
+        }
+        s.selected_delay_index = i;
+        s.out_seg_focus = false;
+        s.selected_param = param_id::kDelay1 + i;
+        if (svc.audio == nullptr || hit == RowHit::Body || hit == RowHit::Value) {
             return true;
         }
+        s.touch_repeatable = true;
+        snapshot_config(svc, s.scratch_cfg);
+        const float max_ms = mv_delay_max_ms(i, s.scratch_cfg.framerate);
+        float v = delay_value(s.scratch_cfg, i);
+        if (hit == RowHit::Slider) {
+            v = norm * max_ms;
+        } else {
+            v += (hit == RowHit::Plus) ? 0.1f : -0.1f;
+        }
+        svc.audio->set_delay_ms(mv_delay_cell(i), std::clamp(v, 0.0f, max_ms));
+        return true;
     }
     return false;
 }
 
-// =============================================================================
-// Page AnalogVolume (rôles VOL_ANALOG_L / VOL_ANALOG_R de la map active)
-// =============================================================================
 PageId delay_or_volume_page() {
     const UiMapView &mv = map_view();
     if (mv.delay_count > 0) return PageId::Delay;
@@ -684,74 +623,76 @@ void avol_adjust(UiState &s, const UiServices &svc, int slot, float delta_db) {
 
 void page_avol_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     const int n = map_view().vol_count;
-    if (s.selected_avol_index >= n) {
+    if (s.selected_avol_index > ((n >= 2) ? n : n - 1)) {  // n : bouton G + D
         s.selected_avol_index = 0;
     }
-    s.selected_param = param_id::kAnaVol1 + s.selected_avol_index;
+    if (s.selected_avol_index < n) {
+        s.selected_param = param_id::kAnaVol1 + s.selected_avol_index;
+    }
     tft.fill_screen(theme.bg_deep);
-    for (int i = 0; i < n; ++i) {
-        float v = 0.0f;
-        const bool ok = avol_value(svc, i, v);
-        draw_avol_card(tft, theme, i, ok, v, i == s.selected_avol_index);
-        s.avol_last_vals[i] = ok ? v : -999.0f;
-    }
-    draw_neon_button(tft, theme, kRectsAVol[2], "RETOUR", theme.accent_primary, false);
-    if (n >= 2) {
-        draw_avol_link_button(tft, theme, s.avol_linked);
-    }
-    if (map_view().delay_count > 0) {
-        draw_neon_button(tft, theme, kRectsAVol[4], "DELAY", theme.accent_error, false);
-    }
-    s.avol_last_sel = s.selected_avol_index;
-    s.avol_last_linked = s.avol_linked;
+    draw_tab_bar(tft, theme, PageId::AnalogVolume, svc);
+    draw_out_segments(tft, theme, 1);
+    s.avol_last_sel = -2;
+    s.avol_last_linked = !s.avol_linked;
+    page_avol_update(tft, theme, s, svc);
 }
 
 void page_avol_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     const int n = map_view().vol_count;
-    const bool sel_changed = (s.selected_avol_index != s.avol_last_sel);
+    const int sel = s.out_seg_focus ? -1 : s.selected_avol_index;
+    const bool full = (sel != s.avol_last_sel);
     for (int i = 0; i < n; ++i) {
         float v = 0.0f;
         const bool ok = avol_value(svc, i, v);
         const float shown = ok ? v : -999.0f;
-        if (sel_changed || s.avol_last_vals[i] != shown) {
-            draw_avol_card(tft, theme, i, ok, v, i == s.selected_avol_index);
+        if (full || s.avol_last_vals[i] != shown) {
+            char txt[16];
+            if (ok) {
+                std::snprintf(txt, sizeof(txt), "%+.1f dB", static_cast<double>(v));
+            } else {
+                std::snprintf(txt, sizeof(txt), "--");
+            }
+            draw_slider_row(tft, theme, kAVolRows[i], mv_vol_label(i), txt, ok ? v : cfg::kAnalogVolMinDb,
+                            cfg::kAnalogVolMinDb, cfg::kAnalogVolMaxDb, i == sel, full);
             s.avol_last_vals[i] = shown;
         }
     }
     if (n >= 2 && s.avol_last_linked != s.avol_linked) {
         draw_avol_link_button(tft, theme, s.avol_linked);
     }
-    s.avol_last_sel = s.selected_avol_index;
+    if (n >= 2 && full) {
+        draw_focus_ring(tft, theme, kAVolLink, sel == n, 5);
+    }
+    draw_out_ring(tft, theme, s);
+    s.avol_last_sel = sel;
     s.avol_last_linked = s.avol_linked;
 }
 
 bool page_avol_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
-    if (kRectsAVol[2].contains(x, y)) {
-        request_page(s, PageId::Main);
+    if (tab_bar_touch(x, y, PageId::AnalogVolume, s, svc) || out_segments_touch(x, y, 1, s)) {
         return true;
     }
     const int n = map_view().vol_count;
-    if (n >= 2 && kRectsAVol[3].contains(x, y)) {
+    if (n >= 2 && kAVolLink.contains(x, y)) {
         s.avol_linked = !s.avol_linked;
-        return true;
-    }
-    if (map_view().delay_count > 0 && kRectsAVol[4].contains(x, y)) {
-        request_page(s, PageId::Delay);
+        s.out_seg_focus = false;
         return true;
     }
     for (int i = 0; i < n; ++i) {
-        if (!kRectsAVol[i].contains(x, y)) {
+        float norm = 0.0f;
+        const RowHit hit = slider_row_hit(kAVolRows[i], x, y, norm);
+        if (hit == RowHit::None) {
             continue;
         }
         s.selected_avol_index = i;
+        s.out_seg_focus = false;
         s.selected_param = param_id::kAnaVol1 + i;
-        const Rect &r = kRectsAVol[i];
-        const Rect slider_rect{static_cast<int16_t>(r.x + 15), static_cast<int16_t>(r.y + 40),
-                               static_cast<int16_t>(r.w - 30), 40};  // zone tactile élargie
         float cur = 0.0f;
-        if (slider_rect.contains(x, y) && avol_value(svc, i, cur)) {
-            const float norm = std::clamp(
-                static_cast<float>(x - slider_rect.x) / static_cast<float>(slider_rect.w), 0.0f, 1.0f);
+        if (hit == RowHit::Minus || hit == RowHit::Plus) {
+            s.touch_repeatable = true;
+            avol_adjust(s, svc, i, (hit == RowHit::Plus) ? 0.5f : -0.5f);
+        } else if (hit == RowHit::Slider && avol_value(svc, i, cur)) {
+            s.touch_repeatable = true;
             const float target = cfg::kAnalogVolMinDb + norm * (cfg::kAnalogVolMaxDb - cfg::kAnalogVolMinDb);
             avol_adjust(s, svc, i, std::round(target * 2.0f) / 2.0f - cur);  // pas de 0,5 dB
         }
