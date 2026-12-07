@@ -3,8 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include "adau1701.hpp"
-#include "tas5760m.hpp"
+#include "amp_types.hpp"
+#include "eq_types.hpp"
 
 namespace dsproamp::cfg {
 

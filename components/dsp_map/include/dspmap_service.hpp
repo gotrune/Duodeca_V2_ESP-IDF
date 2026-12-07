@@ -6,6 +6,7 @@
 #include "adau1701.hpp"
 #include "audio_manager.hpp"
 #include "config_manager.hpp"
+#include "ctrl_service.hpp"
 #include "ctrl_table.hpp"
 #include "dspmap_format.hpp"
 #include "dspmap_store.hpp"
@@ -13,6 +14,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "hmi_profile.hpp"
+#include "map_profile_service.hpp"
+#include "map_receiver.hpp"
 #include "tas5760m.hpp"
 
 namespace dsproamp::dspmap {
@@ -43,9 +46,9 @@ enum class MapOrigin : uint8_t {
  */
 class DspMapService {
 public:
-    static constexpr size_t kChunkMaxBytes = 48;
-    static constexpr int64_t kCtrlSaveDelayMs = 2000;
-    static constexpr size_t kMaxCtrlProfiles = 6;
+    static constexpr size_t kChunkMaxBytes = MapReceiver::kChunkMaxBytes;
+    static constexpr int64_t kCtrlSaveDelayMs = CtrlService::kSaveDelayMs;
+    static constexpr size_t kMaxCtrlProfiles = CtrlService::kMaxProfiles;
 
     using EventFn = void (*)(const char *line, void *ctx);
 
@@ -76,66 +79,39 @@ public:
      *        CTRL:LIST -> CTRL:ITEM,<id>,<famille>,<min>,<max>,<pas>,<valeur>,<libellé> ... CTRL:END,<n>
      *        CTRL:GET,<id> -> CTRL:VAL,<id>,<valeur> ; CTRL:SET,<id>,<valeur> -> CTRL:VAL,<id>,<valeur>
      */
-    esp_err_t handle_ctrl(const char *line, EventFn emit, void *emit_ctx);
+    esp_err_t handle_ctrl(const char *line, EventFn emit, void *emit_ctx) {
+        return ctrl_.handle_line(line, emit, emit_ctx);
+    }
 
     /** @brief À appeler périodiquement : sauvegarde différée des contrôles en NVS. */
     void poll(int64_t now_ms);
 
     /** @brief Événements spontanés (EVT:CTRL,<id>,<valeur>) diffusés aux applis connectées. */
     void set_event_callback(EventFn cb, void *ctx) {
-        event_cb_ = cb;
-        event_ctx_ = ctx;
+        ctrl_.set_event_callback(cb, ctx);
     }
 
     /** @brief Copie du profil IHM de la map active (appelable depuis la tâche IHM). */
-    void hmi_snapshot(HmiProfile &out) const;
+    void hmi_snapshot(HmiProfile &out) const { profiles_.snapshot(out); }
     /** @brief Change à chaque nouveau profil IHM (comparaison peu coûteuse par l'IHM). */
-    uint32_t hmi_generation() const { return hmi_gen_.load(); }
+    uint32_t hmi_generation() const { return profiles_.generation(); }
 
     // --- Contrôles génériques (appelables depuis la tâche IHM) ---
     /** @brief Change à chaque nouvelle table de contrôles. */
-    uint32_t ctrl_generation() const { return ctrl_gen_.load(); }
-    uint8_t ctrl_count() const;
+    uint32_t ctrl_generation() const { return ctrl_.generation(); }
+    uint8_t ctrl_count() const { return ctrl_.count(); }
     /** @brief n-ième contrôle et sa valeur courante. */
-    bool ctrl_at(uint8_t index, CtrlItem &out_item, float &out_value) const;
-    bool ctrl_get(uint16_t id, float &out_value) const;
+    bool ctrl_at(uint8_t index, CtrlItem &out_item, float &out_value) const {
+        return ctrl_.at(index, out_item, out_value);
+    }
+    bool ctrl_get(uint16_t id, float &out_value) const { return ctrl_.get(id, out_value); }
     /** @brief Règle un contrôle : Parameter RAM (Safeload) + mémorisation NVS. */
-    esp_err_t ctrl_set(uint16_t id, float value);
+    esp_err_t ctrl_set(uint16_t id, float value) { return ctrl_.set(id, value); }
 
 private:
-    /** @brief Recalcule le profil IHM de la map active (buffer DDMP validé ou nullptr). */
-    void refresh_hmi(const uint8_t *buf, size_t len);
-    /** @brief Bascule les réglages mémorisés sur ceux de `pending_hmi_` / `pending_ctrl_`. */
-    void activate_pending_profile();
-    /** @brief Source mémorisée absente de la map : première source disponible. */
-    void clamp_source_to_pending();
-    /** @brief Après rechargement : sélectionne la source mémorisée pour la nouvelle map. */
-    void apply_source_after_reload();
-    static void pre_apply_profile_cb(void *ctx);
-    static void seed_from_hmi(cfg::AppConfig &cfg, void *ctx);
-
-    /** @brief Prépare la table de contrôles de la map `buf` (pending_ctrl_). */
-    void stage_ctrl(const uint8_t *buf, size_t len);
-    /**
-     * @brief Installe pending_ctrl_ pour le profil `profile_id`. Valeur conservée si un
-     *        contrôle de même id / adresse / valeur initiale existait (map active si
-     *        `carry_current`, sinon NVS), sinon valeur initiale de la map.
-     */
-    void activate_ctrl(uint32_t profile_id, bool carry_current);
-    /** @brief Écrit tous les contrôles (appelé par AudioManager après EQ/délais, verrou audio tenu). */
-    static void apply_all_controls_cb(void *ctx);
-    void apply_all_controls();
-    void save_ctrl_values_now();
-    /** @brief Table entrée physique -> entrée du sélecteur, d'après les sources de la map. */
-    void update_mux_map(const HmiProfile &p);
-    static uint8_t mux_resolver_cb(uint8_t phys, void *ctx);
     bool fw_owns_addr(uint16_t addr) const;
-    void emit_event(const char *line);
 
-    void free_staging();
     void free_ram_map();
-    /** @brief Map reçue (en flash, slot staging_slot_) ; nullptr si aucune. */
-    const uint8_t *staging_data() const;
     /** @brief Map d'essai active (origine Ram, en flash, slot ram_slot_) ; nullptr si effacée. */
     const uint8_t *ram_map_data() const;
     void set_active_builtin();
@@ -148,8 +124,6 @@ private:
 
     esp_err_t handle_dspmap(const char *arg, char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_begin(const char *arg, char *reply_buf, size_t reply_buf_sz);
-    esp_err_t handle_data(const char *arg, char *reply_buf, size_t reply_buf_sz);
-    esp_err_t handle_end(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_load(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_save(char *reply_buf, size_t reply_buf_sz);
     esp_err_t handle_update(char *reply_buf, size_t reply_buf_sz);
@@ -167,45 +141,14 @@ private:
     audio::AudioManager *audio_ = nullptr;
     cfg::ConfigManager *config_ = nullptr;
     DspMapStore store_{};
-    EventFn event_cb_ = nullptr;
-    void *event_ctx_ = nullptr;
 
-    // Réception d'une map : écrite directement dans un slot flash libre (aucun tampon en RAM,
-    // seul l'en-tête de 64 octets est gardé ici car ses champs seq / CRC restent effacés en flash)
-    bool staging_open_ = false;
-    bool staging_committed_ = false;  // enregistrée par DSPMAP:SAVE avant DSPMAP:LOAD
-    size_t staging_slot_ = 0;
-    uint8_t staging_hdr_raw_[ddmp::kHeaderSize] = {};
-    size_t expected_len_ = 0;
-    uint32_t expected_crc32_ = 0;
-    size_t received_len_ = 0;
-    size_t last_chunk_offset_ = 0;
-    size_t last_chunk_len_ = 0;
-    bool has_last_chunk_ = false;
-    bool transfer_active_ = false;
-    bool staging_validated_ = false;
-    ddmp::DdmpHeader staging_hdr_{};
-    uint16_t staging_records_ = 0;
+    // Réception d'une map (DSPMAP:BEGIN / DATA / END) dans un slot flash libre
+    MapReceiver rx_{};
 
-    // Profil IHM de la map active (lu par la tâche IHM sous hmi_mutex_) et profil de travail
-    HmiProfile hmi_{};
-    HmiProfile pending_hmi_{};
-    mutable SemaphoreHandle_t hmi_mutex_ = nullptr;
-    std::atomic<uint32_t> hmi_gen_{0};
-
-    // Contrôles génériques de la map active (sous ctrl_mutex_) et table de travail
-    CtrlTable ctrl_{};
-    CtrlTable pending_ctrl_{};
-    float ctrl_vals_[kCtrlMaxItems] = {};
-    uint32_t ctrl_profile_id_ = 0;
-    bool ctrl_profile_known_ = false;
-    bool ctrl_dirty_ = false;
-    int64_t ctrl_dirty_since_ms_ = 0;
-    mutable SemaphoreHandle_t ctrl_mutex_ = nullptr;
-    std::atomic<uint32_t> ctrl_gen_{0};
-
-    // Entrée physique (0..3) -> entrée du sélecteur DSP (HmiSource.mux_index de la map)
-    std::atomic<uint8_t> mux_map_[4] = {{0}, {1}, {2}, {2}};
+    // Contrôles génériques de la map active (valeurs, NVS, commandes CTRL:)
+    CtrlService ctrl_{};
+    // Profil écran de la map active, réglages par map, entrées du sélecteur de source
+    MapProfileService profiles_{};
 
     // Map active
     MapOrigin active_origin_ = MapOrigin::Builtin;

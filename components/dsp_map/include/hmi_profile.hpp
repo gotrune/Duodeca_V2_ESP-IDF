@@ -11,10 +11,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "ddmp_constants.hpp"
 
 namespace dsproamp::dspmap {
 
-inline constexpr uint8_t kHmiVersion = 1;
+inline constexpr uint8_t kHmiVersion = ddmp_spec::kContentVersionHmi;  // ddmp_spec.json
 inline constexpr size_t kHmiLabelLen = 17;  // 16 caractères + '\0'
 inline constexpr size_t kHmiMaxItems = 26;  // 18 bandes + 3 délais + source + 2 volumes (+ marge)
 inline constexpr size_t kHmiMaxSources = 4;

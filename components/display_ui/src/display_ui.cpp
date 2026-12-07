@@ -131,11 +131,11 @@ esp_err_t DisplayUi::show_boot_progress(const char *title, uint8_t percent, cons
     if (state_ == nullptr) {
         return ESP_OK;
     }
-    std::snprintf(state_->init_title, sizeof(state_->init_title), "%s",
+    std::snprintf(state_->init.title, sizeof(state_->init.title), "%s",
                   title ? title : "Demarrage");
-    std::snprintf(state_->init_status, sizeof(state_->init_status), "%s",
+    std::snprintf(state_->init.status, sizeof(state_->init.status), "%s",
                   message ? message : "");
-    state_->init_progress = std::min<uint8_t>(percent, 100);
+    state_->init.progress = std::min<uint8_t>(percent, 100);
 
     if (initialized_ && current_page_ == PageId::Initialization) {
 #if defined(CONFIG_DSPROAMP_HW_TFT_TOUCH)
@@ -147,8 +147,8 @@ esp_err_t DisplayUi::show_boot_progress(const char *title, uint8_t percent, cons
         }
 #else
         if (lcd16x2_.is_initialized()) {
-            lcd16x2_.print_line(0, state_->init_title);
-            lcd16x2_.print_line(1, state_->init_status);
+            lcd16x2_.print_line(0, state_->init.title);
+            lcd16x2_.print_line(1, state_->init.status);
         }
 #endif
     }
@@ -224,13 +224,13 @@ void DisplayUi::wake_screen_from_ui_task() {
         dbg::log_screen_power(false, static_cast<uint8_t>(current_page_));
     }
 #elif defined(CONFIG_DSPROAMP_HW_LCD_2X16)
-    state_->lcd_bl_activity_ms = now_ms;
-    state_->lcd_menu_activity_ms = now_ms;
-    if (!state_->lcd_bl_is_on || !lcd16x2_.is_backlight_on()) {
-        state_->lcd_bl_is_on = true;
+    state_->lcd16.bl_activity_ms = now_ms;
+    state_->lcd16.menu_activity_ms = now_ms;
+    if (!state_->lcd16.bl_is_on || !lcd16x2_.is_backlight_on()) {
+        state_->lcd16.bl_is_on = true;
         lcd16x2_.set_backlight(true);
     }
-    state_->lcd_need_redraw = true;
+    state_->lcd16.need_redraw = true;
 #endif
 }
 
@@ -324,8 +324,8 @@ void DisplayUi::render_tick() {
         if (!mv_has_band(s.current_eq_index, kGroupEq)) {
             s.current_eq_index = std::max<uint8_t>(mv_first_band(kGroupEq), 1);
         }
-        if (!mv_has_band(s.lcd_eq_pos)) {
-            s.lcd_eq_pos = (mv.band_count > 0) ? mv.bands[0] : 1;
+        if (!mv_has_band(s.lcd16.eq_pos)) {
+            s.lcd16.eq_pos = (mv.band_count > 0) ? mv.bands[0] : 1;
         }
         if (s.selected_delay_index >= mv.delay_count) {
             s.selected_delay_index = 0;
@@ -342,7 +342,7 @@ void DisplayUi::render_tick() {
             request_page(s, PageId::Main);
         }
         s.force_redraw = true;
-        s.lcd_need_redraw = true;
+        s.lcd16.need_redraw = true;
     }
     if (ext_page) {
         request_page(s, ext_req_page);
@@ -403,8 +403,8 @@ void DisplayUi::render_tick() {
 
     // 2. Échantillonner le tactile XPT2046 (hors phase d'acquisition des coins de Calib)
     const bool calib_capturing = (current_page_ == PageId::Calib &&
-                                  (s.calib_state == CalibState::WaitCorner ||
-                                   s.calib_state == CalibState::WaitRelease));
+                                  (s.calib.state == CalibState::WaitCorner ||
+                                   s.calib.state == CalibState::WaitRelease));
     if (!calib_capturing && (now_ms - s.last_touch_ms) >= kTouchDebounceMs) {
         uint16_t tx = 0;
         uint16_t ty = 0;
@@ -427,67 +427,12 @@ void DisplayUi::render_tick() {
                 wake_screen_from_ui_task();
             } else {
                 s.last_activity_ms = now_ms;
-                const UiTheme &cur_theme = get_theme(theme_id_);
-                bool theme_changed = false;
-                switch (current_page_) {
-                    case PageId::Main:
-                        page_main_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Eq:
-                        page_eq_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Delay:
-                        page_delay_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::AnalogVolume:
-                        page_avol_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Modules:
-                        page_modules_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Config:
-                        page_config_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty),
-                                          s, services_, now_ms);
-                        break;
-                    case PageId::Amp:
-                        page_amp_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Registers:
-                        page_registers_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::LcdConfig:
-                        page_lcdcfg_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty),
-                                          s, services_, theme_changed);
-                        if (theme_changed) {
-                            theme_id_ = s.theme_id;
-                            s.force_redraw = true;
-                        }
-                        break;
-                    case PageId::BluetoothInfo:
-                        page_btinfo_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::General:
-                        page_general_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Calib:
-                        page_calib_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty),
-                                         tft_, cur_theme, s, now_ms);
-                        break;
-                    case PageId::NumericKeypad:
-                        page_keypad_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::AzertyKeyboard:
-                        page_azerty_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Filters:
-                        page_filters_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Comp:
-                        page_comp_touch(static_cast<int16_t>(tx), static_cast<int16_t>(ty), s, services_);
-                        break;
-                    case PageId::Initialization:
-                    default:
-                        break;
+                const UiDrivers touch_drivers{&tft_, &touch_, &lcd16x2_};
+                PageCtx ctx{tft_, get_theme(theme_id_), s, services_, touch_drivers, now_ms};
+                page_ops(current_page_).touch(ctx, static_cast<int16_t>(tx), static_cast<int16_t>(ty));
+                if (ctx.theme_changed) {
+                    theme_id_ = s.theme_id;
+                    s.force_redraw = true;
                 }
             }
         } else if (s.touch_down && ++s.touch_misses >= 2) {
@@ -538,45 +483,11 @@ void DisplayUi::render_tick() {
     if (need_begin) {
         tft_.refresh_guard_registers();
         last_rendered_page_ = current_page_;
-        switch (current_page_) {
-            case PageId::Main: page_main_begin(tft_, theme, s, services_); break;
-            case PageId::Eq: page_eq_begin(tft_, theme, s, services_); break;
-            case PageId::Delay: page_delay_begin(tft_, theme, s, services_); break;
-            case PageId::AnalogVolume: page_avol_begin(tft_, theme, s, services_); break;
-            case PageId::Modules: page_modules_begin(tft_, theme, s, services_); break;
-            case PageId::Filters: page_filters_begin(tft_, theme, s, services_); break;
-            case PageId::Comp: page_comp_begin(tft_, theme, s, services_); break;
-            case PageId::Config: page_config_begin(tft_, theme, s, services_); break;
-            case PageId::Amp: page_amp_begin(tft_, theme, s, services_); break;
-            case PageId::Registers: page_registers_begin(tft_, theme, s, services_); break;
-            case PageId::LcdConfig: page_lcdcfg_begin(tft_, theme, s, services_, now_ms); break;
-            case PageId::BluetoothInfo: page_btinfo_begin(tft_, theme, s, services_, now_ms); break;
-            case PageId::General: page_general_begin(tft_, theme, s, services_); break;
-            case PageId::Calib: page_calib_begin(tft_, theme, s, drivers); break;
-            case PageId::NumericKeypad: page_keypad_begin(tft_, theme, s); break;
-            case PageId::AzertyKeyboard: page_azerty_begin(tft_, theme, s); break;
-            case PageId::Initialization: page_init_begin(tft_, theme, s); break;
-        }
+        PageCtx ctx{tft_, theme, s, services_, drivers, now_ms};
+        page_ops(current_page_).begin(ctx);
     } else {
-        switch (current_page_) {
-            case PageId::Main: page_main_update(tft_, theme, s, services_); break;
-            case PageId::Eq: page_eq_update(tft_, theme, s, services_); break;
-            case PageId::Delay: page_delay_update(tft_, theme, s, services_); break;
-            case PageId::AnalogVolume: page_avol_update(tft_, theme, s, services_); break;
-            case PageId::Modules: page_modules_update(tft_, theme, s, services_); break;
-            case PageId::Filters: page_filters_update(tft_, theme, s, services_); break;
-            case PageId::Comp: page_comp_update(tft_, theme, s, services_); break;
-            case PageId::Config: page_config_update(tft_, theme, s, services_); break;
-            case PageId::Amp: page_amp_update(tft_, theme, s, services_, now_ms); break;
-            case PageId::Registers: page_registers_update(tft_, theme, s, services_, now_ms); break;
-            case PageId::LcdConfig: page_lcdcfg_update(tft_, theme, s, services_); break;
-            case PageId::BluetoothInfo: page_btinfo_update(tft_, theme, s, services_, now_ms); break;
-            case PageId::General: page_general_update(tft_, theme, s); break;
-            case PageId::Calib: page_calib_update(tft_, theme, s, drivers, services_, now_ms); break;
-            case PageId::NumericKeypad: page_keypad_update(tft_, theme, s); break;
-            case PageId::AzertyKeyboard: page_azerty_update(tft_, theme, s); break;
-            case PageId::Initialization: page_init_update(tft_, theme, s); break;
-        }
+        PageCtx ctx{tft_, theme, s, services_, drivers, now_ms};
+        page_ops(current_page_).update(ctx);
     }
 
     // Bandeau : source 88,2/96 kHz refusée car la map DSP active dépasse 512 instructions

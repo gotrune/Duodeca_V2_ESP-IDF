@@ -8,17 +8,20 @@ idf_component_register(
         "src/ui_widgets.cpp"
         "src/display_ui.cpp"
         "src/ui_input.cpp"
+        "src/ui_actions.cpp"
         "src/ui_map_view.cpp"
         "src/ui_pages/pages_main_audio.cpp"
         "src/ui_pages/pages_config_diag.cpp"
         "src/ui_pages/pages_calib_keyboards.cpp"
         "src/ui_pages/pages_modules.cpp"
         "src/ui_pages/pages_dsp.cpp"
+        "src/ui_pages/page_table.cpp"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS
         "src"
     REQUIRES
+        duodeca_types
         board_hal
         config_manager
         adau1701_dsp

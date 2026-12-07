@@ -40,7 +40,7 @@ void band_param_adjust(const UiServices &svc, uint8_t band, int param, int dir, 
         default:
             return;
     }
-    svc.audio->apply_eq_band(band, b);
+    ui_apply_eq_band(svc, band, b);
 }
 
 // =============================================================================
@@ -85,15 +85,15 @@ uint8_t filter_band(const UiState &s, const FilterLines &fl, int side) {
     if (fl.count == 0) {
         return 0;
     }
-    const uint8_t b = kPairs[fl.pair[std::clamp(s.flt_line, 0, fl.count - 1)]][side];
+    const uint8_t b = kPairs[fl.pair[std::clamp(s.flt.line, 0, fl.count - 1)]][side];
     return mv_has_band(b, kGroupFilter) ? b : 0;
 }
 
 /** @brief Garde une voie et un filtre existants sélectionnés. */
 void filter_clamp(UiState &s, const FilterLines &fl) {
-    s.flt_line = std::clamp(s.flt_line, 0, std::max(0, fl.count - 1));
-    if (filter_band(s, fl, s.flt_side) == 0) {
-        s.flt_side = 1 - s.flt_side;
+    s.flt.line = std::clamp(s.flt.line, 0, std::max(0, fl.count - 1));
+    if (filter_band(s, fl, s.flt.side) == 0) {
+        s.flt.side = 1 - s.flt.side;
     }
 }
 
@@ -104,9 +104,9 @@ Rect flt_sub(int side, int16_t dx, int16_t dy, int16_t w, int16_t h) {
 }
 Rect flt_toggle(int side) { return flt_sub(side, 160, 0, 66, 34); }
 Rect flt_freq(int side) { return flt_sub(side, 4, 34, 218, 28); }
-Rect flt_type(int side) { return flt_sub(side, 8, 64, 90, 32); }
-Rect flt_q(int side) { return flt_sub(side, 102, 64, 54, 32); }
-Rect flt_gain(int side) { return flt_sub(side, 160, 64, 58, 32); }
+Rect flt_type(int side) { return flt_sub(side, 4, 64, 74, 32); }
+Rect flt_q(int side) { return flt_sub(side, 82, 64, 62, 32); }
+Rect flt_gain(int side) { return flt_sub(side, 148, 64, 74, 32); }
 Rect flt_minus(int side) { return flt_sub(side, 8, 100, 102, 39); }
 Rect flt_plus(int side) { return flt_sub(side, 116, 100, 102, 39); }
 
@@ -122,7 +122,8 @@ int s_flt_ring = -1;  // cadre télécommande du sélecteur de voie
 void small_field(St7796Spi &tft, const UiTheme &theme, const Rect &r, const char *txt, bool sel) {
     tft.fill_round_rect(r.x, r.y, r.w, r.h, 8, theme.bg_elevated);
     tft.draw_round_rect(r.x, r.y, r.w, r.h, 8, sel ? theme.accent_primary : theme.border);
-    tft.draw_text(txt, r.center_x(), r.center_y(), 1, sel ? theme.accent_primary : theme.text_primary,
+    const uint8_t size = (St7796Spi::text_width(txt, 2) <= r.w - 2) ? 2 : 1;  // lisible si la place le permet
+    tft.draw_text(txt, r.center_x(), r.center_y(), size, sel ? theme.accent_primary : theme.text_primary,
                   theme.bg_elevated, TextDatum::MiddleCenter);
 }
 
@@ -162,14 +163,14 @@ void draw_filter_card(St7796Spi &tft, const UiTheme &theme, int side, uint8_t ba
     }
     if (field_changed || sh.band.filter_type != b.filter_type) {
         const uint8_t t = static_cast<uint8_t>(b.filter_type);
-        small_field(tft, theme, flt_type(side), (t < 12) ? kFilterTypeNames[t] : "?", field == 5);
+        small_field(tft, theme, flt_type(side), (t < 12) ? kFilterTypeShort[t] : "?", field == 5);
     }
     if (field_changed || sh.band.Q != b.Q) {
-        std::snprintf(buf, sizeof(buf), "Q %.2f", static_cast<double>(b.Q));
+        std::snprintf(buf, sizeof(buf), "Q%.2f", static_cast<double>(b.Q));
         small_field(tft, theme, flt_q(side), buf, field == 4);
     }
     if (field_changed || sh.band.boost != b.boost) {
-        std::snprintf(buf, sizeof(buf), "%+.1f dB", static_cast<double>(b.boost));
+        std::snprintf(buf, sizeof(buf), "%+.1fdB", static_cast<double>(b.boost));
         small_field(tft, theme, flt_gain(side), buf, field == 3);
     }
     sh.band = b;
@@ -182,19 +183,19 @@ void draw_filter_card(St7796Spi &tft, const UiTheme &theme, int side, uint8_t ba
 void filters_adjust(UiState &s, const UiServices &svc, int dir) {
     const FilterLines fl = filter_lines();
     filter_clamp(s, fl);
-    if (s.flt_field == 0) {  // sélecteur de voie
+    if (s.flt.field == 0) {  // sélecteur de voie
         if (fl.count > 0 && dir != 0) {
-            s.flt_line = (s.flt_line + ((dir > 0) ? 1 : fl.count - 1)) % fl.count;
+            s.flt.line = (s.flt.line + ((dir > 0) ? 1 : fl.count - 1)) % fl.count;
             filter_clamp(s, fl);
         }
         return;
     }
-    const uint8_t band = filter_band(s, fl, s.flt_side);
+    const uint8_t band = filter_band(s, fl, s.flt.side);
     if (band == 0) {
         return;
     }
     snapshot_config(svc, s.scratch_cfg);
-    band_param_adjust(svc, band, s.flt_field, dir, s.scratch_cfg.eq_bands[band]);
+    band_param_adjust(svc, band, s.flt.field, dir, s.scratch_cfg.eq_bands[band]);
 }
 
 void filters_cycle(UiState &s, int dir) {
@@ -216,24 +217,24 @@ void filters_cycle(UiState &s, int dir) {
     }
     int cur = 0;
     for (int i = 1; i < n; ++i) {
-        if (s.flt_field != 0 && side_of[i] == s.flt_side && field_of[i] == s.flt_field) cur = i;
+        if (s.flt.field != 0 && side_of[i] == s.flt.side && field_of[i] == s.flt.field) cur = i;
     }
     cur = ((cur + dir) % n + n) % n;
-    s.flt_field = field_of[cur];
-    if (cur > 0) s.flt_side = side_of[cur];
+    s.flt.field = field_of[cur];
+    if (cur > 0) s.flt.side = side_of[cur];
 }
 
 void filters_toggle(UiState &s, const UiServices &svc) {
     const FilterLines fl = filter_lines();
     filter_clamp(s, fl);
-    const uint8_t band = filter_band(s, fl, s.flt_side);
+    const uint8_t band = filter_band(s, fl, s.flt.side);
     if (band == 0 || svc.audio == nullptr) {
         return;
     }
     snapshot_config(svc, s.scratch_cfg);
     dsp::EqBandConfig b = s.scratch_cfg.eq_bands[band];
     b.state = (b.state == dsp::EqState::On) ? dsp::EqState::Off : dsp::EqState::On;
-    svc.audio->apply_eq_band(band, b);
+    ui_apply_eq_band(svc, band, b);
 }
 
 void page_filters_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
@@ -254,10 +255,10 @@ void page_filters_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const
         return;
     }
     const cfg::AppConfig &cfg = s.scratch_cfg;
-    const bool line_changed = (s_flt_line != s.flt_line);
+    const bool line_changed = (s_flt_line != s.flt.line);
     if (line_changed) {
         const char *labels[3] = {fl.labels[0], fl.labels[1], fl.labels[2]};
-        draw_segments(tft, theme, kFltSegs, labels, fl.count, s.flt_line);
+        draw_segments(tft, theme, kFltSegs, labels, fl.count, s.flt.line);
         tft.fill_rect(0, kFltCardY - 4, St7796Spi::kWidth, kTabBarY - kFltCardY + 4, theme.bg_deep);
         s_flt[0].drawn = s_flt[1].drawn = false;
     }
@@ -269,7 +270,7 @@ void page_filters_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const
         }
         const dsp::EqBandConfig &b = cfg.eq_bands[band];
         const FltShown &sh = s_flt[side];
-        const int field = (side == s.flt_side && s.flt_field >= 2) ? s.flt_field : -1;
+        const int field = (side == s.flt.side && s.flt.field >= 2) ? s.flt.field : -1;
         curve_changed = curve_changed || !sh.drawn || sh.field != field || sh.band.freq != b.freq ||
                         sh.band.Q != b.Q || sh.band.boost != b.boost || sh.band.state != b.state ||
                         sh.band.filter_type != b.filter_type;
@@ -277,13 +278,13 @@ void page_filters_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const
     }
     if (curve_changed) {
         draw_response_curve(tft, theme, kFltCurve, cfg, CurveMode::Pair, filter_band(s, fl, 0),
-                            filter_band(s, fl, 1), filter_band(s, fl, s.flt_side), line_changed);
+                            filter_band(s, fl, 1), filter_band(s, fl, s.flt.side), line_changed);
     }
-    if (s_flt_ring != (s.flt_field == 0 ? 1 : 0)) {
-        s_flt_ring = (s.flt_field == 0) ? 1 : 0;
+    if (s_flt_ring != (s.flt.field == 0 ? 1 : 0)) {
+        s_flt_ring = (s.flt.field == 0) ? 1 : 0;
         draw_focus_ring(tft, theme, kFltSegs, s_flt_ring == 1);
     }
-    s_flt_line = s.flt_line;
+    s_flt_line = s.flt.line;
 }
 
 bool page_filters_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
@@ -293,9 +294,9 @@ bool page_filters_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc)
     const FilterLines fl = filter_lines();
     const int seg = segments_hit(kFltSegs, fl.count, x, y);
     if (seg >= 0) {
-        s.flt_line = seg;
+        s.flt.line = seg;
         filter_clamp(s, fl);
-        if (s.flt_field == 0) s.flt_field = 2;
+        if (s.flt.field == 0) s.flt.field = 2;
         return true;
     }
     for (int side = 0; side < 2; ++side) {
@@ -303,16 +304,16 @@ bool page_filters_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc)
         if (band == 0 || !flt_card(side).contains(x, y)) {
             continue;
         }
-        const bool was_sel = (s.flt_side == side && s.flt_field != 0);
-        s.flt_side = side;
-        if (s.flt_field == 0) s.flt_field = 2;
+        const bool was_sel = (s.flt.side == side && s.flt.field != 0);
+        s.flt.side = side;
+        if (s.flt.field == 0) s.flt.field = 2;
         if (flt_toggle(side).contains(x, y)) {
             filters_toggle(s, svc);
             return true;
         }
         if (flt_minus(side).contains(x, y) || flt_plus(side).contains(x, y)) {
             if (!was_sel) {
-                s.flt_field = 2;  // l'autre filtre était réglé : on repart sur la fréquence
+                s.flt.field = 2;  // l'autre filtre était réglé : on repart sur la fréquence
             }
             s.touch_repeatable = true;
             filters_adjust(s, svc, flt_plus(side).contains(x, y) ? +1 : -1);
@@ -327,8 +328,8 @@ bool page_filters_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc)
             if (!f.r.contains(x, y)) {
                 continue;
             }
-            if (!was_sel || s.flt_field != f.param) {
-                s.flt_field = f.param;  // 1er toucher : sélection
+            if (!was_sel || s.flt.field != f.param) {
+                s.flt.field = f.param;  // 1er toucher : sélection
                 return true;
             }
             switch (f.param) {  // 2e toucher : saisie
@@ -387,10 +388,10 @@ const CompUnit *comp_unit(UiState &s, const CtrlView &cv) {
     if (cv.comp_count == 0) {
         return nullptr;
     }
-    s.comp_unit = std::clamp<int>(s.comp_unit, 0, cv.comp_count - 1);
-    const CompUnit &u = cv.comps[s.comp_unit];
+    s.comp.unit = std::clamp<int>(s.comp.unit, 0, cv.comp_count - 1);
+    const CompUnit &u = cv.comps[s.comp.unit];
     if (u.thr[1] < 0) {
-        s.comp_side = 0;  // compresseur mono
+        s.comp.side = 0;  // compresseur mono
     }
     return &u;
 }
@@ -398,8 +399,8 @@ const CompUnit *comp_unit(UiState &s, const CtrlView &cv) {
 /** @brief Index CTRL à régler : `out[0]` affiché, `out[1]` = voie liée (-1 sinon). */
 void comp_targets(const UiState &s, const CompUnit &u, int field, int (&out)[2]) {
     const int8_t *idx = (field == 0) ? u.thr : u.gain;
-    out[0] = idx[(s.comp_side == 1) ? 1 : 0];
-    out[1] = (s.comp_side == 2) ? idx[1] : -1;
+    out[0] = idx[(s.comp.side == 1) ? 1 : 0];
+    out[1] = (s.comp.side == 2) ? idx[1] : -1;
 }
 
 void comp_set(const UiServices &svc, const int (&idx)[2], float value) {
@@ -407,7 +408,7 @@ void comp_set(const UiServices &svc, const int (&idx)[2], float value) {
     float v = 0.0f;
     for (int i : idx) {
         if (i >= 0 && svc.dsp_map->ctrl_at(static_cast<uint8_t>(i), it, v)) {
-            svc.dsp_map->ctrl_set(it.id, value);
+            ui_ctrl_set(svc, it.id, value);
         }
     }
 }
@@ -424,24 +425,24 @@ void comp_adjust(UiState &s, const UiServices &svc, int steps) {
         return;
     }
     const int dir = (steps > 0) ? 1 : -1;
-    switch (s.comp_field) {
+    switch (s.comp.field) {
         case -1:  // sélecteur : « Autres blocs »
             if (cv.other_count > 0) request_page(s, PageId::Modules);
             return;
         case 2:  // voie G / D / G+D
-            if (u->thr[1] >= 0) s.comp_side = (s.comp_side + dir + 3) % 3;
+            if (u->thr[1] >= 0) s.comp.side = (s.comp.side + dir + 3) % 3;
             return;
         case 3:  // compresseur
             if (cv.comp_count > 1) {
-                s.comp_unit = (s.comp_unit + dir + cv.comp_count) % cv.comp_count;
-                s.comp_side = 2;
+                s.comp.unit = (s.comp.unit + dir + cv.comp_count) % cv.comp_count;
+                s.comp.side = 2;
             }
             return;
         default:
             break;
     }
     int idx[2];
-    comp_targets(s, *u, s.comp_field, idx);
+    comp_targets(s, *u, s.comp.field, idx);
     dspmap::CtrlItem it{};
     float v = 0.0f;
     if (idx[0] >= 0 && svc.dsp_map->ctrl_at(static_cast<uint8_t>(idx[0]), it, v)) {
@@ -464,9 +465,9 @@ void comp_cycle(UiState &s, const UiServices &svc, int dir) {
     if (cv.comp_count > 1) order[n++] = 3;
     int cur = 1;
     for (int i = 0; i < n; ++i) {
-        if (order[i] == s.comp_field) cur = i;
+        if (order[i] == s.comp.field) cur = i;
     }
-    s.comp_field = order[((cur + dir) % n + n) % n];
+    s.comp.field = order[((cur + dir) % n + n) % n];
 }
 
 void comp_next_side(UiState &s, const UiServices &svc) {
@@ -475,12 +476,12 @@ void comp_next_side(UiState &s, const UiServices &svc) {
     if (u == nullptr) {
         return;
     }
-    if (u->thr[1] >= 0 && s.comp_side != 1) {
-        s.comp_side = (s.comp_side == 2) ? 0 : 1;  // G+D -> G -> D
+    if (u->thr[1] >= 0 && s.comp.side != 1) {
+        s.comp.side = (s.comp.side == 2) ? 0 : 1;  // G+D -> G -> D
         return;
     }
-    s.comp_unit = (s.comp_unit + 1) % cv.comp_count;
-    s.comp_side = 2;
+    s.comp.unit = (s.comp.unit + 1) % cv.comp_count;
+    s.comp.side = 2;
 }
 
 void page_comp_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
@@ -507,13 +508,13 @@ void page_comp_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const Ui
     if (u == nullptr) {
         return;
     }
-    if ((u->gain[0] < 0 && s.comp_field == 1) || (u->thr[1] < 0 && s.comp_field == 2) ||
-        (cv.comp_count < 2 && s.comp_field == 3)) {
-        s.comp_field = 0;
+    if ((u->gain[0] < 0 && s.comp.field == 1) || (u->thr[1] < 0 && s.comp.field == 2) ||
+        (cv.comp_count < 2 && s.comp.field == 3)) {
+        s.comp.field = 0;
     }
-    const bool unit_changed = (s_comp.unit != s.comp_unit);
-    const bool side_changed = unit_changed || (s_comp.side != s.comp_side);
-    const bool field_changed = (s_comp.field != s.comp_field);
+    const bool unit_changed = (s_comp.unit != s.comp.unit);
+    const bool side_changed = unit_changed || (s_comp.side != s.comp.side);
+    const bool field_changed = (s_comp.field != s.comp.field);
 
     if (unit_changed) {
         tft.fill_rect(0, 210, 166, kTabBarY - 210, theme.bg_deep);
@@ -524,12 +525,14 @@ void page_comp_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const Ui
         }
         char name[13];
         std::snprintf(name, sizeof(name), many ? "%.11s" : "%.12s", u->name);
-        tft.draw_text(name, 85, 235, many ? 1 : 2, theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
+        const int16_t room = many ? 66 : 150;  // entre les flèches, ou toute la zone
+        const uint8_t ns = (St7796Spi::text_width(name, 2) <= room) ? 2 : 1;
+        tft.draw_text(name, 85, 235, ns, theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
         tft.fill_rect(168, 132, 312, kTabBarY - 132, theme.bg_deep);
     }
     if (side_changed && u->thr[1] >= 0) {
         for (int i = 0; i < 3; ++i) {
-            draw_neon_button(tft, theme, kCompSide[i], kCompSideLabels[i], theme.accent_secondary, i == s.comp_side);
+            draw_neon_button(tft, theme, kCompSide[i], kCompSideLabels[i], theme.accent_secondary, i == s.comp.side);
         }
     }
 
@@ -548,24 +551,25 @@ void page_comp_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const Ui
         }
         char txt[20];
         dspmap::format_ctrl_value(it, v, txt, sizeof(txt));
-        draw_slider_row(tft, theme, kCompRows[f], kRowLabels[f], txt, v, it.min, it.max, f == s.comp_field, full);
+        draw_slider_row(tft, theme, kCompRows[f], kRowLabels[f], txt, v, it.min, it.max, f == s.comp.field, full);
         if (f == 0 && (unit_changed || side_changed || s_comp.val[0] != v)) {
             draw_comp_curve(tft, theme, kCompCurve, v, it.comp_ratio, it.min);
             char ratio[16];
             std::snprintf(ratio, sizeof(ratio), "Ratio %.1f:1", static_cast<double>(it.comp_ratio));
-            tft.draw_text(ratio, kCompCurve.x + 8, kCompCurve.y + 8, 1, theme.text_secondary, theme.bg_deep,
+            const uint8_t rs = (St7796Spi::text_width(ratio, 2) <= kCompCurve.w - 12) ? 2 : 1;
+            tft.draw_text(ratio, kCompCurve.x + 6, kCompCurve.y + 6, rs, theme.text_secondary, theme.bg_deep,
                           TextDatum::TopLeft);
         }
         s_comp.val[f] = v;
     }
     if (unit_changed || field_changed) {  // cadres télécommande (le changement de compresseur les efface)
-        draw_focus_ring(tft, theme, kCompSegs, s.comp_field == -1);
-        if (u->thr[1] >= 0) draw_focus_ring(tft, theme, kCompSideZone, s.comp_field == 2, 4);
-        if (cv.comp_count > 1) draw_focus_ring(tft, theme, kCompUnitZone, s.comp_field == 3);
+        draw_focus_ring(tft, theme, kCompSegs, s.comp.field == -1);
+        if (u->thr[1] >= 0) draw_focus_ring(tft, theme, kCompSideZone, s.comp.field == 2, 4);
+        if (cv.comp_count > 1) draw_focus_ring(tft, theme, kCompUnitZone, s.comp.field == 3);
     }
-    s_comp.unit = s.comp_unit;
-    s_comp.side = s.comp_side;
-    s_comp.field = s.comp_field;
+    s_comp.unit = s.comp.unit;
+    s_comp.side = s.comp.side;
+    s_comp.field = s.comp.field;
 }
 
 bool page_comp_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
@@ -586,15 +590,15 @@ bool page_comp_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
     }
     if (cv.comp_count > 1 && (kCompPrev.contains(x, y) || kCompNext.contains(x, y))) {
         const int d = kCompNext.contains(x, y) ? 1 : cv.comp_count - 1;
-        s.comp_unit = (s.comp_unit + d) % cv.comp_count;
-        s.comp_side = 2;
-        if (s.comp_field > 1 || s.comp_field < 0) s.comp_field = 0;
+        s.comp.unit = (s.comp.unit + d) % cv.comp_count;
+        s.comp.side = 2;
+        if (s.comp.field > 1 || s.comp.field < 0) s.comp.field = 0;
         return true;
     }
     for (int i = 0; u->thr[1] >= 0 && i < 3; ++i) {
         if (kCompSide[i].contains(x, y)) {
-            s.comp_side = i;
-            if (s.comp_field > 1 || s.comp_field < 0) s.comp_field = 0;
+            s.comp.side = i;
+            if (s.comp.field > 1 || s.comp.field < 0) s.comp.field = 0;
             return true;
         }
     }
@@ -611,7 +615,7 @@ bool page_comp_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
         if (idx[0] < 0 || !svc.dsp_map->ctrl_at(static_cast<uint8_t>(idx[0]), it, v)) {
             return true;
         }
-        s.comp_field = f;
+        s.comp.field = f;
         switch (hit) {
             case RowHit::Minus:
             case RowHit::Plus:

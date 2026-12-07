@@ -13,11 +13,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "ddmp_constants.hpp"
 #include "filter_codec.hpp"
 
 namespace dsproamp::dspmap {
 
-inline constexpr uint8_t kCtrlVersion = 1;
+inline constexpr uint8_t kCtrlVersion = ddmp_spec::kContentVersionCtrl;  // ddmp_spec.json
 inline constexpr size_t kCtrlMaxItems = 64;
 inline constexpr uint16_t kCtrlIdBase = 256;
 inline constexpr uint16_t kMaxCtrlRecordLen = 4096;

@@ -3,12 +3,16 @@ idf_component_register(
         "src/dspmap_format.cpp"
         "src/dspmap_store.cpp"
         "src/dspmap_service.cpp"
+        "src/ctrl_service.cpp"
+        "src/map_profile_service.cpp"
+        "src/map_receiver.cpp"
         "src/hmi_profile.cpp"
         "src/ctrl_table.cpp"
         "src/filter_codec.cpp"
     INCLUDE_DIRS
         "include"
     REQUIRES
+        duodeca_types
         esp_partition
         esp_timer
         nvs_flash

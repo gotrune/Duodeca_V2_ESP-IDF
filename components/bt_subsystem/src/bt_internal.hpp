@@ -3,7 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include "bt_subsystem.hpp"
-#include "command_protocol.hpp"
+#include "line_assembler.hpp"
+#include "protocol_types.hpp"
 #include "esp_err.h"
 
 namespace dsproamp::bt::detail {

@@ -2,43 +2,46 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "ddmp_constants.hpp"  // source unique : Python/duodeca_dsp/dspmap/ddmp_spec.json
 
 namespace dsproamp::dspmap::ddmp {
 
-inline constexpr uint8_t kMagic[4] = {'D', 'D', 'M', 'P'};
-inline constexpr uint16_t kVersion = 2;        // version écrite par l'appli (DDMP v2 auto-descriptive)
-inline constexpr uint16_t kVersionMin = 1;     // les maps v1 restent acceptées
-inline constexpr uint16_t kHeaderSize = 64;
-inline constexpr size_t kMaxMapSize = 32768;   // = taille d'un slot flash (partition dspmap 2 x 32 Ko)
-inline constexpr uint16_t kMaxParamRamAddr = 0x03FF;
-inline constexpr uint8_t kMaxSampleRateMode = 1;  // 0 = 44,1/48 kHz, 1 = 88,2/96 kHz (pas de 192 kHz)
+namespace spec = dsproamp::ddmp_spec;
 
-inline constexpr uint8_t kFlagHasRoles = 0x01;
-inline constexpr uint8_t kFlagHasMeta = 0x02;
-inline constexpr uint8_t kFlagHasDesign = 0x04;
-inline constexpr uint8_t kFlagHasHmi = 0x08;
-inline constexpr uint8_t kFlagHasCtrl = 0x10;
+inline constexpr uint8_t kMagic[4] = {spec::kMagic[0], spec::kMagic[1], spec::kMagic[2], spec::kMagic[3]};
+inline constexpr uint16_t kVersion = spec::kVersion;        // version écrite par l'appli (DDMP v2 auto-descriptive)
+inline constexpr uint16_t kVersionMin = spec::kVersionMin;  // les maps v1 restent acceptées
+inline constexpr uint16_t kHeaderSize = spec::kHeaderSize;
+inline constexpr size_t kMaxMapSize = spec::kMaxMapSize;    // = taille d'un slot flash (partition dspmap 2 x 32 Ko)
+inline constexpr uint16_t kMaxParamRamAddr = spec::kMaxParamRamAddr;
+inline constexpr uint8_t kMaxSampleRateMode = spec::kMaxSampleRateMode;  // 0 = 44,1/48 kHz, 1 = 88,2/96 kHz
+
+inline constexpr uint8_t kFlagHasRoles = spec::kFlagHasRoles;
+inline constexpr uint8_t kFlagHasMeta = spec::kFlagHasMeta;
+inline constexpr uint8_t kFlagHasDesign = spec::kFlagHasDesign;
+inline constexpr uint8_t kFlagHasHmi = spec::kFlagHasHmi;
+inline constexpr uint8_t kFlagHasCtrl = spec::kFlagHasCtrl;
 
 enum class RecordType : uint8_t {
-    Write = 1,
-    Delay = 2,
-    Role = 3,
-    Meta = 4,    // charge DSP + familles de fréquences autorisées (20 octets)
-    Design = 5,  // schéma compressé (zlib + JSON) : stocké tel quel, jamais interprété
-    Hmi = 6,     // description de l'écran (libellés, rôles présents, valeurs initiales) : hmi_profile.hpp
-    Ctrl = 7,    // contrôles génériques réglables depuis l'ampli : ctrl_table.hpp
+    Write = spec::kRecWrite,
+    Delay = spec::kRecDelay,
+    Role = spec::kRecRole,
+    Meta = spec::kRecMeta,      // charge DSP + familles de fréquences autorisées (20 octets)
+    Design = spec::kRecDesign,  // schéma compressé (zlib + JSON) : stocké tel quel, jamais interprété
+    Hmi = spec::kRecHmi,        // description de l'écran (libellés, rôles présents, valeurs initiales)
+    Ctrl = spec::kRecCtrl,      // contrôles génériques réglables depuis l'ampli : ctrl_table.hpp
 };
 
-inline constexpr uint16_t kMaxHmiRecordLen = 2048;
-inline constexpr uint16_t kMaxCtrlRecordLen = 4096;
+inline constexpr uint16_t kMaxHmiRecordLen = spec::kLenMaxHmi;
+inline constexpr uint16_t kMaxCtrlRecordLen = spec::kLenMaxCtrl;
 
-inline constexpr uint16_t kRoleV1Len = 4;  // role_id, word_count
-inline constexpr uint16_t kRoleV2Len = 6;  // role_id, word_count, limit
-inline constexpr uint16_t kMetaLen = 20;
+inline constexpr uint16_t kRoleV1Len = spec::kLenRoleV1;  // role_id, word_count
+inline constexpr uint16_t kRoleV2Len = spec::kLenRoleV2;  // role_id, word_count, limit
+inline constexpr uint16_t kMetaLen = spec::kLenMeta;
 
 /** @brief Familles de fréquences autorisées par une map (champ META.max_rate_family). */
-inline constexpr uint8_t kRateFamily48kOnly = 0;   // programme > 512 instructions
-inline constexpr uint8_t kRateFamilyUpTo96k = 1;
+inline constexpr uint8_t kRateFamily48kOnly = spec::kRateFamily48kOnly;   // programme > 512 instructions
+inline constexpr uint8_t kRateFamilyUpTo96k = spec::kRateFamilyUpTo96k;
 
 struct DdmpHeader {
     char magic[4] = {};

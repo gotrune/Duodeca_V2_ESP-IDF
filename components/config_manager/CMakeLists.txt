@@ -8,6 +8,5 @@ idf_component_register(
         nvs_flash
         freertos
         esp_timer
-        adau1701_dsp
-        tas5760m_amp
+        duodeca_types
 )

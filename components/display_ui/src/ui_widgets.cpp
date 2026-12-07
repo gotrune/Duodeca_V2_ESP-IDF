@@ -569,15 +569,15 @@ void open_ctrl_keypad(UiState &s, const UiServices &svc, int index, int index2, 
         it.family == dspmap::CtrlFamily::Bool || it.family == dspmap::CtrlFamily::Index) {
         return;
     }
-    s.keypad_ctrl_id = it.id;
-    s.keypad_ctrl_id2 = 0;
-    s.keypad_min = it.min;
-    s.keypad_max = it.max;
-    s.keypad_step = it.step;
+    s.keypad.ctrl_id = it.id;
+    s.keypad.ctrl_id2 = 0;
+    s.keypad.min = it.min;
+    s.keypad.max = it.max;
+    s.keypad.step = it.step;
     dspmap::CtrlItem it2{};
     float v2 = 0.0f;
     if (index2 >= 0 && svc.dsp_map->ctrl_at(static_cast<uint8_t>(index2), it2, v2)) {
-        s.keypad_ctrl_id2 = it2.id;
+        s.keypad.ctrl_id2 = it2.id;
     }
     char buf[12];
     const bool is_hz = (it.family == dspmap::CtrlFamily::FilterFreq);

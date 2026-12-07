@@ -7,6 +7,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "line_assembler.hpp"
+#include "protocol_types.hpp"
 
 namespace dsproamp::audio {
 class AudioManager;
@@ -25,18 +26,13 @@ class BtSubsystem;
 }
 namespace dsproamp::cfg {
 class ConfigManager;
+struct AppConfig;
 }
 namespace dsproamp::ui {
 class DisplayUi;
 }
 
 namespace dsproamp::protocol {
-
-enum class CommandChannel : uint8_t {
-    Uart = 0,
-    BleNus = 1,
-    BtSpp = 2,
-};
 
 enum class CommandKind : uint8_t {
     Unknown = 0,
@@ -53,14 +49,6 @@ struct ParsedCommand {
     char text_arg[64] = {};
 };
 
-struct CommandMessage {
-    CommandChannel source_channel = CommandChannel::Uart;
-    /** Ligne reçue trop longue (ignorée) : le répartiteur répond une erreur, payload vide. */
-    bool line_too_long = false;
-    char payload[124] = {};
-};
-
-static_assert(sizeof(CommandMessage) <= 128, "CommandMessage must fit in 128-byte queue slot");
 
 struct CommandServices {
     audio::AudioManager *audio = nullptr;
@@ -108,6 +96,16 @@ public:
     CommandStats get_stats() const;
 
     esp_err_t process_line(CommandChannel channel, const char *line);
+
+    /**
+     * Protocole structuré (v2), demandé par l'appli avec « PROTO:2 » (réponse « PROTO:OK,2 ») :
+     * sur ce canal, chaque commande numérique « type,module,select,valeur » (et BTNAME=) se
+     * termine par « ACK:<type>,OK » ou « ACK:<type>,ERR,<code esp_err> » après ses lignes
+     * de réponse habituelles (inchangées). Une ligne illisible donne « ACK:0,ERR,PARSE ».
+     * « PROTO:1 » revient au protocole historique. Le mode v2 d'un canal Bluetooth est oublié à la
+     * déconnexion : les applis qui n'envoient pas PROTO:2 ne voient aucune ligne ACK.
+     */
+    static constexpr int kProtocolVersion = 2;
     /** Répond "ERR: Ligne trop longue" sur le canal (ligne ignorée par l'assembleur). */
     void report_line_too_long(CommandChannel channel);
     esp_err_t dispatch(CommandChannel channel, const ParsedCommand &cmd);
@@ -126,6 +124,10 @@ private:
     static void task_entry(void *arg);
     void task_loop();
     void handle_message(const CommandMessage &msg);
+    /** Réglage demandé par l'écran (UiAction) : exécuté ici, seul écrivain de l'état audio. */
+    void execute_ui_action(const CommandMessage &msg);
+    /** Vrai pendant l'exécution d'une action de l'écran : les applis en sont notifiées (EVT:STATE). */
+    bool local_action_ = false;
     /** File pleine côté Bluetooth : répond "ERR: Ampli occupe" au client concerné. */
     void report_dropped_commands();
     void init_uart_console();
@@ -141,6 +143,34 @@ private:
     /** Recopie le cache des registres TAS5760M dans la configuration (NVS). */
     void persist_amp_registers();
 
+    // --- Gestionnaires de commandes (une fonction par type, table kCommandTable) ---
+    struct HandlerCtx;
+    using Handler = esp_err_t (*)(HandlerCtx &ctx, const ParsedCommand &cmd);
+    struct CommandEntry {
+        int32_t type;
+        const char *name;
+        Handler fn;
+    };
+    static const CommandEntry kCommandTable[];
+    static esp_err_t read_all_v2(HandlerCtx &ctx, const cfg::AppConfig &snap);
+
+    static esp_err_t cmd_bt_name(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_source(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_volume(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_eq_band(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_factory_reset(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_amp_dump(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_raw_registers(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_stm32_boot0(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_low_level(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_read_all(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_delays(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_ping(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_i2c_scan(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_oce_reset(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_bt_status(HandlerCtx &ctx, const ParsedCommand &cmd);
+    static esp_err_t cmd_bt_forward(HandlerCtx &ctx, const ParsedCommand &cmd);
+
     QueueHandle_t event_queue_ = nullptr;
     volatile bool state_event_pending_ = false;
     int64_t last_state_event_ms_ = 0;
@@ -152,6 +182,19 @@ private:
     CommandStats stats_{};
 
     LineAssembler uart_lines_{};
+
+    // Protocole structuré (v2) demandé par canal (indice = CommandChannel)
+    bool proto_v2_[3] = {false, false, false};
+    bool is_v2(CommandChannel ch) const {
+        const auto i = static_cast<size_t>(ch);
+        return i < 3 && proto_v2_[i];
+    }
+    /** PROTO:<n> : choisit le protocole du canal. */
+    esp_err_t handle_proto_line(CommandChannel channel, const char *line);
+    /** Ligne ACK finale d'une commande numérique (canaux en v2 seulement). */
+    void send_ack(CommandChannel channel, long type, esp_err_t err, const char *code = nullptr);
+    /** Oublie le mode v2 des canaux Bluetooth déconnectés. */
+    void forget_disconnected_channels();
     bool uart_driver_ready_ = false;
 };
 

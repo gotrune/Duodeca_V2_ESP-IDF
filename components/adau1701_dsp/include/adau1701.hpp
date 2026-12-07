@@ -4,14 +4,14 @@
 #include <cstdint>
 #include "SigmaDSP_parameters.h"
 #include "driver/i2c_master.h"
+#include "ddmp_constants.hpp"  // source unique : Python/duodeca_dsp/dspmap/ddmp_spec.json
+#include "eq_types.hpp"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
 namespace dsproamp::dsp {
 
-inline constexpr uint8_t kNumEqBands = 19;
-inline constexpr uint8_t kNumUserEqBands = 12;
 
 inline constexpr uint16_t kCoreRegAddr = 0x081C;
 inline constexpr uint16_t kSafeloadDataBase = 0x0810;
@@ -22,17 +22,17 @@ inline constexpr size_t kMaxRoles = 64;
 
 /** @brief Identifiants de rôles standard pour les maps DSP personnalisées (DDMP v1). */
 namespace role_id {
-inline constexpr uint16_t kEqBandBase = 1;  // 1..18
-inline constexpr uint16_t kDelay1 = 32;
-inline constexpr uint16_t kDelay2 = 33;
-inline constexpr uint16_t kDelay3 = 34;
-inline constexpr uint16_t kSourceMux = 40;
-inline constexpr uint16_t kVolAnalogL = 48;
-inline constexpr uint16_t kVolAnalogR = 49;
+inline constexpr uint16_t kEqBandBase = ddmp_spec::kRoleEqBandFirst;  // 1..18
+inline constexpr uint16_t kDelay1 = ddmp_spec::kRoleDelay1;
+inline constexpr uint16_t kDelay2 = ddmp_spec::kRoleDelay2;
+inline constexpr uint16_t kDelay3 = ddmp_spec::kRoleDelay3;
+inline constexpr uint16_t kSourceMux = ddmp_spec::kRoleSourceMux;
+inline constexpr uint16_t kVolAnalogL = ddmp_spec::kRoleVolAnalogL;
+inline constexpr uint16_t kVolAnalogR = ddmp_spec::kRoleVolAnalogR;
 // Volume maître G/D (gain du DSP) : quand la map les porte, le volume et la balance passent par
 // ces blocs (sortie analogique comprise) et les TAS5760M restent à 0 dB.
-inline constexpr uint16_t kVolMasterL = 50;
-inline constexpr uint16_t kVolMasterR = 51;
+inline constexpr uint16_t kVolMasterL = ddmp_spec::kRoleVolMasterL;
+inline constexpr uint16_t kVolMasterR = ddmp_spec::kRoleVolMasterR;
 }  // namespace role_id
 
 /** Niveau (dB) en dessous duquel le volume maître écrit un gain nul (mute). */
@@ -48,16 +48,16 @@ struct RoleEntry {
     uint16_t limit = 0;  // rôles DELAY : délai max (échantillons) du tampon du bloc, 0 = 2048
 };
 
-// --- Enregistrements DDMP (types identiques à dsp_map::ddmp::RecordType et au format Python) ---
-inline constexpr size_t kDdmpHeaderSize = 64;
-inline constexpr size_t kDdmpMaxSize = 32768;
-inline constexpr uint8_t kDdmpRecWrite = 1;
-inline constexpr uint8_t kDdmpRecDelay = 2;
-inline constexpr uint8_t kDdmpRecRole = 3;
-inline constexpr uint8_t kDdmpRecMeta = 4;
-inline constexpr uint8_t kDdmpRecDesign = 5;
-inline constexpr uint8_t kDdmpRecHmi = 6;
-inline constexpr uint8_t kDdmpRecCtrl = 7;
+// --- Enregistrements DDMP : constantes générées (ddmp_constants.hpp), communes avec dsp_map et l'appli ---
+inline constexpr size_t kDdmpHeaderSize = ddmp_spec::kHeaderSize;
+inline constexpr size_t kDdmpMaxSize = ddmp_spec::kMaxMapSize;
+inline constexpr uint8_t kDdmpRecWrite = ddmp_spec::kRecWrite;
+inline constexpr uint8_t kDdmpRecDelay = ddmp_spec::kRecDelay;
+inline constexpr uint8_t kDdmpRecRole = ddmp_spec::kRecRole;
+inline constexpr uint8_t kDdmpRecMeta = ddmp_spec::kRecMeta;
+inline constexpr uint8_t kDdmpRecDesign = ddmp_spec::kRecDesign;
+inline constexpr uint8_t kDdmpRecHmi = ddmp_spec::kRecHmi;
+inline constexpr uint8_t kDdmpRecCtrl = ddmp_spec::kRecCtrl;
 
 enum class DdmpCheck : uint8_t { Ok = 0, BadHeader, Truncated, BadRecord, UnknownRecord };
 
@@ -72,42 +72,6 @@ DdmpCheck check_ddmp_records(const uint8_t *buf, size_t total_len);
 const uint8_t *builtin_map_data();
 size_t builtin_map_size();
 
-enum class FilterType : uint8_t {
-    Peaking = 0,
-    Parametric = 1,
-    LowShelf = 2,
-    HighShelf = 3,
-    Lowpass = 4,
-    Highpass = 5,
-    Bandpass = 6,
-    Bandstop = 7,
-    ButterworthLowpass = 8,
-    ButterworthHighpass = 9,
-    BesselLowpass = 10,
-    BesselHighpass = 11,
-};
-
-enum class EqPhase : uint8_t {
-    Deg0 = 0,
-    Deg180 = 1,
-};
-
-enum class EqState : uint8_t {
-    Off = 0,
-    On = 1,
-};
-
-struct EqBandConfig {
-    float Q = 1.41f;
-    float S = 0.0f;
-    float bandwidth = 0.0f;
-    float boost = 0.0f;
-    float freq = 1000.0f;
-    float gain = 0.0f;
-    FilterType filter_type = FilterType::Peaking;
-    EqPhase phase = EqPhase::Deg0;
-    EqState state = EqState::On;
-};
 
 // Coefficients en double précision, comme la référence Python (dsp_math.compute_biquad) : la
 // conversion en 5.23 se fait sans passer par float, pour écrire les mêmes mots que l'appli compile.

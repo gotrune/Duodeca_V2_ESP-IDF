@@ -46,7 +46,18 @@ esp_err_t RotaryEncoder::init(gpio_num_t pin_a, gpio_num_t pin_b,
     pcnt_chan_config_t chan_cfg = {};
     chan_cfg.edge_gpio_num = pin_a;
     chan_cfg.level_gpio_num = pin_b;
+    // Le pilote PCNT active toujours le pull-up des deux broches ; sur les broches 34..39 (entrée
+    // seule, pull-up externe sur la carte TFT) gpio_pullup_en() journalise alors une erreur sans
+    // effet. Tag « gpio » masqué le temps de la création du canal.
+    const bool input_only = (pin_a >= GPIO_NUM_34) || (pin_b >= GPIO_NUM_34);
+    const esp_log_level_t gpio_log = esp_log_level_get("gpio");
+    if (input_only) {
+        esp_log_level_set("gpio", ESP_LOG_NONE);
+    }
     err = pcnt_new_channel(unit_, &chan_cfg, &chan_);
+    if (input_only) {
+        esp_log_level_set("gpio", gpio_log);
+    }
     if (err != ESP_OK) {
         ESP_LOGE(kTag, "Echec creation canal PCNT (A=%d, B=%d): %s",
                  static_cast<int>(pin_a), static_cast<int>(pin_b), esp_err_to_name(err));

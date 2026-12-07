@@ -1,51 +1,43 @@
-# DSPROAMP / DUODECA — Firmware ESP-IDF v5.x
+# DSPROAMP / DUODECA — Firmware ESP-IDF v5.5
 
-Portage natif sous **ESP-IDF v5.3.x** (C++17) du firmware DSPROAMP / DUODECA, conçu pour garantir la coexistence simultanée **Bluetooth Audio (A2DP Sink + AVRCP)** et **Contrôle temps réel (BLE Nordic UART Service / SPP)** sans saturation mémoire ni micro-coupure audio.
+Firmware natif **ESP-IDF 5.5** (C++17, PlatformIO) de l'ampli DUODECA, conçu pour garantir la coexistence simultanée **Bluetooth Audio (A2DP Sink + AVRCP)** et **Contrôle temps réel (BLE Nordic UART Service / SPP)** sans saturation mémoire ni micro-coupure audio. Deux variantes matérielles : `esp32dev_tft` (écran TFT 480x320 tactile) et `esp32dev_lcd2x16` (LCD 16x2 + 3 boutons).
 
 ## Prérequis
 
-- **ESP-IDF v5.3.x** (recommandé via l'installateur officiel Espressif Windows ou l'extension VS Code ESP-IDF).
-- Python 3.10+, Git, CMake et Ninja (fournis par l'environnement ESP-IDF).
+- **PlatformIO** (extension VS Code), qui installe lui-même la chaîne de compilation.
+- Plateforme **`espressif32@6.12.0`** (= ESP-IDF 5.5.0), épinglée dans [`platformio.ini`](platformio.ini) : la version par défaut (9.x, IDF 6) ne compile pas.
 
 ## Compilation & Flash
 
-Dans un terminal **ESP-IDF PowerShell / CMD** positionné dans ce dossier (`Duodeca V2/firmware_esp32/`) :
+Le dossier est sur un lecteur réseau (`Z:\` = `\\192.168.1.240\Raid`) : CMake ne compile pas sur un chemin UNC, et une compilation en place régénère les `sdkconfig.esp32dev_*`. Les scripts copient donc le dossier dans `C:\Temp\duodeca_v2_build` (robocopy) et compilent là :
 
 ```powershell
-# 1. Définir la cible (première fois uniquement)
-idf.py set-target esp32
+.\build.ps1                          # variante TFT
+.\build.ps1 -Variant all             # TFT + LCD 16x2
+.\build.ps1 -Reconfigure             # après ajout d'un fichier source dans un CMakeLists
 
-# 2. (Optionnel) Sélectionner la variante matérielle (TFT 480x320 ou LCD 16x2) et le pinout I2S
-idf.py menuconfig
-
-# 3. Compiler le firmware
-idf.py build
-
-# 4. Flasher et ouvrir le moniteur série (adapter COMx)
-idf.py -p COM6 flash monitor
+.\flash.ps1 -Backup                  # TFT sur COM5, sauvegarde complète de la flash avant
+.\flash.ps1 -Variant lcd2x16 -Port COM6 -Monitor
 ```
 
-> **Astuce lecteur réseau (`Z:\`)** : si la compilation sur le partage réseau SMB est lente pour Ninja/CMake, utilisez un répertoire de build local sur `C:\` :
-> ```powershell
-> idf.py -B C:\Temp\dsproamp_build build
-> idf.py -B C:\Temp\dsproamp_build -p COM6 flash monitor
-> ```
+Fermer Duodeca V2 avant de flasher (il garde le port série ouvert). La sauvegarde (`-Backup`, 4 Mo à 460 800 bauds, ~100 s) va dans `C:\Temp\duodeca_backup\`.
 
 ## Architecture des Composants (`components/`)
 
 | Composant | Rôle | Statut actuel |
 | :--- | :--- | :--- |
-| `board_hal` | Kconfig, pinout PCB/LCD, bus I2C0/I2C1 thread-safe (`i2c_master`), GPIO T0 & PWM backlight | **Implémenté (Phase 1)** |
-| `audio_manager` | Driver I2S0 Master TX 32-bit APLL (`i2s_std`) avec coupure hors BT, sync cadence STM32 | **I2S0 Phase 1 prêt** / Sync Phase 4 |
-| `input_manager` | Encodeur rotatif matériel (`pulse_cnt`), boutons anti-rebond, récepteur IR NEC (`rmt_rx`) | **Implémenté (Phase 1)** |
-| `display_ui` | Bus SPI2 DMA ST7796 (`spi_master`), tactile XPT2046, thèmes, squelette LCD 16x2 & 13 pages | **SPI/Touch Phase 1 prêts** / UI Phase 6 |
+| `duodeca_types` | Types partagés sans dépendance : EQ, amplis, messages de commande, assembleur de lignes, actions de l'écran, constantes DDMP générées (`ddmp_constants.hpp`, depuis `Python/duodeca_dsp/dspmap/ddmp_spec.json`) | **Implémenté** |
+| `board_hal` | Kconfig, pinout PCB/LCD, bus I2C0/I2C1 thread-safe (`i2c_master`), GPIO T0 & PWM backlight | **Implémenté** |
+| `audio_manager` | Driver I2S0 Master TX 32-bit APLL (`i2s_std`) avec coupure hors BT, sync cadence STM32 | **Implémenté** |
+| `input_manager` | Encodeur rotatif matériel (`pulse_cnt`), boutons anti-rebond, récepteur IR NEC (`rmt_rx`) | **Implémenté** |
+| `display_ui` | Bus SPI2 DMA ST7796 (`spi_master`), tactile XPT2046, police avec accents, LCD 16x2 ; pages décrites par une table (`page_table.cpp`), l'écran poste ses réglages au répartiteur de commandes (`ui_actions.cpp`) | **Implémenté** |
 | `adau1701_dsp` | Tables firmware SigmaStudio exactes, pilote I2C `0x34`, chargeur `DDMP v1/v2`, map d'usine DDMP embarquée, copie de la Parameter RAM, table de rôles, biquads RBJ 5.23 & Safeload | **Implémenté (v1.2.0)** |
-| `dsp_map` | Format `DDMP v2` (META, DESIGN, rôles avec limite) + CRC-32, stockage Flash double-slot A/B (`dspmap`), NVS `use_flash`, service `DSPMAP:`/`DSPPARAM:`/`CTRL:` (relecture, `UPDATE` sans rechargement, contrôles génériques REC_CTRL mémorisés en NVS, événements `EVT:*`) — le firmware ne modifie jamais une map | **Implémenté (v1.2.0)** |
-| `tas5760m_amp` | Pilote double ampli Classe D (`0x6C`, `0x6D`), diagnostic CLKE/OCE/DCE/OTE | Squelette Phase 2 |
-| `si5351_clock` | Synthétiseur d'horloge `0x60` (8 MHz STM32, 11.2896 / 12.288 MHz MCLK) | Squelette Phase 2 |
-| `bt_subsystem` | Bluedroid Dual Mode : A2DP Sink + RingBuffer 32 Ko, AVRCP 1.6, BLE NUS, SPP | Squelette Phase 3 |
-| `config_manager` | Persistance NVS (`dsproamp`), migration complète des clés SPIFFS & defaults usine | Squelette Phase 7 |
-| `command_protocol` | Parseur/dispatcher DUODECA CSV (types 1–15), `DUODECA:`, `BTNAME=`, interception `DSPMAP:`/`DSPPARAM:` | **Implémenté (v1.2.0)** |
+| `dsp_map` | Format `DDMP v2` (META, DESIGN, rôles avec limite) + CRC-32, stockage Flash double-slot A/B (`dspmap`), NVS `use_flash`, service `DSPMAP:`/`DSPPARAM:`/`CTRL:` (relecture, `UPDATE` sans rechargement, contrôles génériques REC_CTRL mémorisés en NVS, événements `EVT:*`) — le firmware ne modifie jamais une map. Découpé en `DspMapService` (map active), `MapReceiver` (réception), `CtrlService` (contrôles) et `MapProfileService` (profil écran, réglages par map) | **Implémenté** |
+| `tas5760m_amp` | Pilote double ampli Classe D (`0x6C`, `0x6D`), diagnostic CLKE/OCE/DCE/OTE | **Implémenté** |
+| `si5351_clock` | Synthétiseur d'horloge `0x60` (8 MHz STM32, 11.2896 / 12.288 MHz MCLK) | **Implémenté** |
+| `bt_subsystem` | Bluedroid Dual Mode : A2DP Sink + RingBuffer 32 Ko, AVRCP 1.6, BLE NUS, SPP, fenêtre d'appairage de 120 s | **Implémenté** |
+| `config_manager` | Persistance NVS (`dsproamp`) : accès verrouillé `update(SaveMask, …)` / `read(…)`, migration de schéma sans perte, réglages mémorisés par map | **Implémenté** |
+| `command_protocol` | Parseur/dispatcher DUODECA CSV (types 1–15, une fonction par type), `DUODECA:`, `BTNAME=`, `DSPMAP:`/`DSPPARAM:`/`CTRL:`, protocole v2 (`PROTO:2`, `ACK:`) | **Implémenté** |
 
 ---
 
@@ -77,9 +69,9 @@ Un **nouvel** appareil (A2DP, SPP, BLE) ne peut s'appairer que pendant **2 minut
 
 ## Protocole `DSPMAP:` & `DSPPARAM:` (Upload sans mode boot & Live Safeload)
 
-Les lignes ASCII (<= 120 caractères, terminées par `\n`) sont acceptées indifféremment sur **UART0** (115200 bauds), **BLE NUS** et **BT SPP**, et la réponse est renvoyée sur le canal d'origine (contrat complet dans [`../docs/06_PROTOCOLE_DSPMAP.md`](../docs/06_PROTOCOLE_DSPMAP.md)) :
+Les lignes ASCII (<= 123 caractères, terminées par `\n` ; une ligne plus longue est refusée en entier) sont acceptées indifféremment sur **UART0** (115200 bauds), **BLE NUS** et **BT SPP**, et la réponse est renvoyée sur le canal d'origine (contrat complet dans [`../Python/docs/06_PROTOCOLE_DSPMAP.md`](../Python/docs/06_PROTOCOLE_DSPMAP.md)) :
 
-- **Transfert & cycle de vie d'une map `DDMP v2` (détails : `docs/06_PROTOCOLE_DSPMAP.md`) (`DSPMAP:`)** :
+- **Transfert & cycle de vie d'une map `DDMP v2` (détails : `Python/docs/06_PROTOCOLE_DSPMAP.md`) (`DSPMAP:`)** :
   - `DSPMAP:BEGIN,<total_len>,<crc32_8hex>` → `DSPMAP:OK,BEGIN,48` (efface un slot flash libre, aucun tampon en RAM, `64 < total_len <= 32768`).
   - `DSPMAP:DATA,<offset_dec>,<hex_bytes>` → `DSPMAP:OK,DATA,<offset_suivant>` (chunks <= 48 octets / 96 hex, idempotence sur le dernier chunk, ou `DSPMAP:ERR,DATA,OFFSET,<attendu>`).
   - `DSPMAP:END` → `DSPMAP:OK,END,<nb_records>,<nb_roles>` (valide longueur, CRC-32 global, CRC-32 en-tête/payload et structure des enregistrements).

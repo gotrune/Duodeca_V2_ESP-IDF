@@ -74,17 +74,6 @@ Rect bt_edit_rect() {
     return Rect{static_cast<int16_t>(r.x + r.w - 76), static_cast<int16_t>(r.y + 11), 68, 40};
 }
 
-void sync_amp_regs_to_config(const UiServices &svc) {
-    if (svc.amps == nullptr || svc.config == nullptr) {
-        return;
-    }
-    uint8_t regs[2][amp::kRegCount] = {};
-    svc.amps->get_cached_registers(regs);
-    svc.config->update(cfg::SaveMask::AmpRegs, [&](cfg::AppConfig &c) {
-        std::memcpy(c.amp_regs, regs, sizeof(regs));
-    });
-}
-
 void draw_reg_cell(St7796Spi &tft, const UiTheme &theme, int amp, int reg_idx, uint8_t value) {
     const Rect r = reg_cell_rect(amp, reg_idx);
     tft.fill_round_rect(r.x, r.y, r.w, r.h, 6, theme.bg_surface);
@@ -158,18 +147,18 @@ void page_config_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const U
     std::snprintf(map_name, sizeof(map_name), "%.17s", map_view().map_name);
     tft.draw_text(map_name, m.x + 12, m.center_y() + 6, 2, theme.text_secondary, theme.bg_deep,
                   TextDatum::MiddleLeft);
-    s.cfg_last_ir_idx = -1;
+    s.config_page.last_ir_idx = -1;
     page_config_update(tft, theme, s, svc);
 }
 
 void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
-    if (s.cfg_last_ir_idx == s.ir_config_index) {
+    if (s.config_page.last_ir_idx == s.ir_config_index) {
         return;
     }
     snapshot_config(svc, s.scratch_cfg);
     const cfg::AppConfig &cfg = s.scratch_cfg;
     for (int i = 0; i < kConfigTileCount; ++i) {
-        if (s.cfg_last_ir_idx >= 0 && i != s.cfg_last_ir_idx && i != s.ir_config_index) {
+        if (s.config_page.last_ir_idx >= 0 && i != s.config_page.last_ir_idx && i != s.ir_config_index) {
             continue;
         }
         char sub[32] = "";
@@ -202,7 +191,7 @@ void page_config_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
         tft.draw_text(">", r.x + r.w - 18, r.center_y(), 2, theme.accent_primary, theme.bg_surface,
                       TextDatum::MiddleCenter);
     }
-    s.cfg_last_ir_idx = s.ir_config_index;
+    s.config_page.last_ir_idx = s.ir_config_index;
 }
 
 bool page_config_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc, int64_t now_ms) {
@@ -231,12 +220,12 @@ void page_amp_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiSe
     tft.draw_text("A1", 10, 238, 1, theme.text_secondary, theme.bg_deep, TextDatum::MiddleLeft);
     tft.draw_text("A2", 196, 238, 1, theme.text_secondary, theme.bg_deep, TextDatum::MiddleLeft);
 
-    s.amp_last_field = -1;
-    s.amp_last_a1 = s.amp_last_d1 = 255;
-    s.amp_last_a2 = s.amp_last_d2 = 255;
-    s.amp_last_pwm = s.amp_last_fs = 255;
-    std::memset(s.amp_last_errors, 255, sizeof(s.amp_last_errors));
-    s.amp_last_err_check_ms = 0;
+    s.amp.last_field = -1;
+    s.amp.last_a1 = s.amp.last_d1 = 255;
+    s.amp.last_a2 = s.amp.last_d2 = 255;
+    s.amp.last_pwm = s.amp.last_fs = 255;
+    std::memset(s.amp.last_errors, 255, sizeof(s.amp.last_errors));
+    s.amp.last_err_check_ms = 0;
 
     page_amp_update(tft, theme, s, svc, esp_timer_get_time() / 1000);
 }
@@ -257,44 +246,44 @@ void page_amp_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
     const uint8_t pwm = std::min<uint8_t>((regs[0][static_cast<size_t>(amp::Register::AnalogControl)] & 0x70) >> 4, 7);
     const uint8_t fs = (cfg.framerate <= 3) ? cfg.framerate : 1U;
 
-    const bool force = (s.selected_amp_field != s.amp_last_field);
+    const bool force = (s.selected_amp_field != s.amp.last_field);
     if (force) {
-        s.amp_last_field = s.selected_amp_field;
+        s.amp.last_field = s.selected_amp_field;
     }
 
     auto draw_amp_box = [&](int idx, const char *lbl, const char *val, bool hl) {
         draw_param_card(tft, theme, kRectsAmp[idx], lbl, val, hl);
     };
 
-    if (force || s.amp_last_a1 != a1) {
+    if (force || s.amp.last_a1 != a1) {
         draw_amp_box(0, "Gain analogique Ampli 1", kAnalogGainNames[a1], s.selected_amp_field == 0);
-        s.amp_last_a1 = a1;
+        s.amp.last_a1 = a1;
     }
-    if (force || s.amp_last_d1 != d1) {
+    if (force || s.amp.last_d1 != d1) {
         draw_amp_box(1, "Gain numérique Ampli 1", kDigitalGainNames[d1], s.selected_amp_field == 1);
-        s.amp_last_d1 = d1;
+        s.amp.last_d1 = d1;
     }
-    if (force || s.amp_last_a2 != a2) {
+    if (force || s.amp.last_a2 != a2) {
         draw_amp_box(2, "Gain analogique Ampli 2", kAnalogGainNames[a2], s.selected_amp_field == 2);
-        s.amp_last_a2 = a2;
+        s.amp.last_a2 = a2;
     }
-    if (force || s.amp_last_d2 != d2) {
+    if (force || s.amp.last_d2 != d2) {
         draw_amp_box(3, "Gain numérique Ampli 2", kDigitalGainNames[d2], s.selected_amp_field == 3);
-        s.amp_last_d2 = d2;
+        s.amp.last_d2 = d2;
     }
-    if (force || s.amp_last_fs != fs) {
+    if (force || s.amp.last_fs != fs) {
         draw_amp_box(4, "Fréquence FS", kSampleRateNames[fs], s.selected_amp_field == 4);
-        s.amp_last_fs = fs;
+        s.amp.last_fs = fs;
     }
-    if (force || s.amp_last_pwm != pwm) {
+    if (force || s.amp.last_pwm != pwm) {
         char pwm_txt[10];
         std::snprintf(pwm_txt, sizeof(pwm_txt), "x%d", kPwmMultipliers[pwm]);
         draw_amp_box(5, "PWM ampli", pwm_txt, s.selected_amp_field == 5);
-        s.amp_last_pwm = pwm;
+        s.amp.last_pwm = pwm;
     }
 
-    if (svc.amps != nullptr && (s.amp_last_err_check_ms == 0 || (now_ms - s.amp_last_err_check_ms) >= 5000)) {
-        s.amp_last_err_check_ms = now_ms;
+    if (svc.amps != nullptr && (s.amp.last_err_check_ms == 0 || (now_ms - s.amp.last_err_check_ms) >= 5000)) {
+        s.amp.last_err_check_ms = now_ms;
         static constexpr const char *kErrLabels[4] = {"CLKE", "OCE", "DCE", "OTE"};
         for (int amp = 0; amp < 2; ++amp) {
             const auto amp_idx = static_cast<amp::AmpIndex>(amp);
@@ -308,8 +297,8 @@ void page_amp_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                 errs.ote ? uint8_t{1} : uint8_t{0},
             };
             for (int e = 0; e < 4; ++e) {
-                if (s.amp_last_errors[amp][e] != cur[e]) {
-                    s.amp_last_errors[amp][e] = cur[e];
+                if (s.amp.last_errors[amp][e] != cur[e]) {
+                    s.amp.last_errors[amp][e] = cur[e];
                     const int16_t x = static_cast<int16_t>(28 + amp * 186 + e * 41);
                     constexpr int16_t y = 223;
                     const uint16_t col = cur[e] ? theme.accent_error : theme.accent_success;
@@ -337,8 +326,8 @@ bool page_amp_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
         return true;
     }
     if (kErrZone.contains(x, y) && svc.amps != nullptr) {
-        svc.amps->reset_oce_error_all();
-        s.amp_last_err_check_ms = 0;
+        ui_amp_reset_oce(svc);
+        s.amp.last_err_check_ms = 0;
         return true;
     }
     if (svc.amps == nullptr) {
@@ -352,47 +341,42 @@ bool page_amp_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
         s.selected_amp_field = 0;
         const uint8_t next = static_cast<uint8_t>(
             (((regs[0][static_cast<size_t>(amp::Register::AnalogControl)] & 0x0C) >> 2) + 1) % 3);
-        svc.amps->set_gain(next, false, amp::AmpIndex::kAmp0);
-        sync_amp_regs_to_config(svc);
+        ui_amp_set_gain(svc, next, false, static_cast<uint8_t>(amp::AmpIndex::kAmp0));
         return true;
     }
     if (kRectsAmp[1].contains(x, y)) {
         s.selected_amp_field = 1;
         const uint8_t next = static_cast<uint8_t>(
             (((regs[0][static_cast<size_t>(amp::Register::DigitalControl)] & 0x30) >> 4) + 1) % 4);
-        svc.amps->set_gain(next, true, amp::AmpIndex::kAmp0);
-        sync_amp_regs_to_config(svc);
+        ui_amp_set_gain(svc, next, true, static_cast<uint8_t>(amp::AmpIndex::kAmp0));
         return true;
     }
     if (kRectsAmp[2].contains(x, y)) {
         s.selected_amp_field = 2;
         const uint8_t next = static_cast<uint8_t>(
             (((regs[1][static_cast<size_t>(amp::Register::AnalogControl)] & 0x0C) >> 2) + 1) % 3);
-        svc.amps->set_gain(next, false, amp::AmpIndex::kAmp1);
-        sync_amp_regs_to_config(svc);
+        ui_amp_set_gain(svc, next, false, static_cast<uint8_t>(amp::AmpIndex::kAmp1));
         return true;
     }
     if (kRectsAmp[3].contains(x, y)) {
         s.selected_amp_field = 3;
         const uint8_t next = static_cast<uint8_t>(
             (((regs[1][static_cast<size_t>(amp::Register::DigitalControl)] & 0x30) >> 4) + 1) % 4);
-        svc.amps->set_gain(next, true, amp::AmpIndex::kAmp1);
-        sync_amp_regs_to_config(svc);
+        ui_amp_set_gain(svc, next, true, static_cast<uint8_t>(amp::AmpIndex::kAmp1));
         return true;
     }
     if (kRectsAmp[4].contains(x, y) && svc.audio != nullptr) {
         s.selected_amp_field = 4;
         const uint8_t next_fs = static_cast<uint8_t>(
             (static_cast<uint8_t>(svc.audio->current_sample_rate()) + 1U) % 4U);
-        svc.audio->select_sample_rate(static_cast<audio::SampleRate>(next_fs), false);
+        ui_select_sample_rate(svc, static_cast<uint8_t>(next_fs));
         return true;
     }
     if (kRectsAmp[5].contains(x, y)) {
         s.selected_amp_field = 5;
         const uint8_t next = static_cast<uint8_t>(
             (((regs[0][static_cast<size_t>(amp::Register::AnalogControl)] & 0x70) >> 4) + 1) % 8);
-        svc.amps->set_pwm_mode(next);
-        sync_amp_regs_to_config(svc);
+        ui_amp_set_pwm(svc, next);
         return true;
     }
     return false;
@@ -408,8 +392,8 @@ void page_registers_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, cons
     tft.draw_text("Ampli 1", 121, 65, 2, theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
     tft.draw_text("Ampli 2", 359, 65, 2, theme.text_primary, theme.bg_deep, TextDatum::MiddleCenter);
 
-    std::memset(s.reg_last_vals, 255, sizeof(s.reg_last_vals));
-    s.reg_last_check_ms = 0;
+    std::memset(s.reg.last_vals, 255, sizeof(s.reg.last_vals));
+    s.reg.last_check_ms = 0;
     for (int amp = 0; amp < 2; ++amp) {
         for (int r = 0; r < 8; ++r) {
             draw_reg_cell(tft, theme, amp, r, 0xFF);
@@ -420,10 +404,10 @@ void page_registers_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, cons
 void page_registers_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                            const UiServices &svc, int64_t now_ms) {
     if (svc.amps == nullptr ||
-        (s.reg_last_check_ms != 0 && (now_ms - s.reg_last_check_ms) < 1000)) {
+        (s.reg.last_check_ms != 0 && (now_ms - s.reg.last_check_ms) < 1000)) {
         return;
     }
-    s.reg_last_check_ms = now_ms;
+    s.reg.last_check_ms = now_ms;
 
     for (int amp = 0; amp < 2; ++amp) {
         const auto amp_idx = static_cast<amp::AmpIndex>(amp);
@@ -432,8 +416,8 @@ void page_registers_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
             if (svc.amps->is_present(amp_idx)) {
                 (void)svc.amps->read_register(amp_idx, kDisplayRegs[r], &val);
             }
-            if (s.reg_last_vals[amp][r] != val) {
-                s.reg_last_vals[amp][r] = val;
+            if (s.reg.last_vals[amp][r] != val) {
+                s.reg.last_vals[amp][r] = val;
                 draw_reg_cell(tft, theme, amp, r, val);
             }
         }
@@ -470,10 +454,10 @@ void page_lcdcfg_begin(St7796Spi &tft, const UiTheme &theme, UiState &s,
     draw_flat_button(tft, theme, kLcdThemePrev, "<", theme.accent_secondary);
     draw_flat_button(tft, theme, kLcdThemeNext, ">", theme.accent_secondary);
 
-    s.lcd_last_field = -1;
-    s.lcd_last_brightness = 255;
-    s.lcd_last_timeout_ms = 0xFFFF;
-    s.lcd_last_theme = 255;
+    s.lcdcfg.last_field = -1;
+    s.lcdcfg.last_brightness = 255;
+    s.lcdcfg.last_timeout_ms = 0xFFFF;
+    s.lcdcfg.last_theme = 255;
 
     page_lcdcfg_update(tft, theme, s, svc);
 }
@@ -482,16 +466,16 @@ void page_lcdcfg_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
     snapshot_config(svc, s.scratch_cfg);
     const cfg::AppConfig &cfg = s.scratch_cfg;
 
-    const bool force_field = (s.selected_lcd_field != s.lcd_last_field);
-    if (force_field || cfg.lcd.brightness != s.lcd_last_brightness) {
+    const bool force_field = (s.selected_lcd_field != s.lcdcfg.last_field);
+    if (force_field || cfg.lcd.brightness != s.lcdcfg.last_brightness) {
         char txt[8];
         std::snprintf(txt, sizeof(txt), "%u %%",
                       static_cast<unsigned>((cfg.lcd.brightness * 100U + 127U) / 255U));
         draw_slider_row(tft, theme, kLcdRows[0], "Luminosité", txt, static_cast<float>(cfg.lcd.brightness), 5.0f,
                         255.0f, s.selected_lcd_field == 0, force_field);
-        s.lcd_last_brightness = cfg.lcd.brightness;
+        s.lcdcfg.last_brightness = cfg.lcd.brightness;
     }
-    if (force_field || cfg.lcd.timeout_ms != s.lcd_last_timeout_ms) {
+    if (force_field || cfg.lcd.timeout_ms != s.lcdcfg.last_timeout_ms) {
         const int sec = std::clamp<int>(cfg.lcd.timeout_ms / 1000, 1, 61);
         char txt[12];
         if (sec >= 61) {
@@ -501,19 +485,19 @@ void page_lcdcfg_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
         }
         draw_slider_row(tft, theme, kLcdRows[1], "Veille", txt, static_cast<float>(sec), 1.0f, 61.0f,
                         s.selected_lcd_field == 1, force_field);
-        s.lcd_last_timeout_ms = cfg.lcd.timeout_ms;
+        s.lcdcfg.last_timeout_ms = cfg.lcd.timeout_ms;
     }
     if (force_field) {
         draw_focus_ring(tft, theme, kLcdTheme, s.selected_lcd_field == 2);
     }
-    if (cfg.lcd.theme_id != s.lcd_last_theme) {
+    if (cfg.lcd.theme_id != s.lcdcfg.last_theme) {
         tft.draw_text(theme.name, 278, kLcdTheme.center_y(), 2, theme.text_primary, theme.bg_surface,
                       TextDatum::MiddleCenter);
-        s.lcd_last_theme = cfg.lcd.theme_id;
+        s.lcdcfg.last_theme = cfg.lcd.theme_id;
     }
 
     if (force_field) {
-        s.lcd_last_field = s.selected_lcd_field;
+        s.lcdcfg.last_field = s.selected_lcd_field;
     }
 }
 
@@ -605,26 +589,26 @@ void page_btinfo_begin(St7796Spi &tft, const UiTheme &theme, UiState &s,
     tft.fill_screen(theme.bg_deep);
     draw_tab_bar(tft, theme, PageId::BluetoothInfo, svc);
     draw_sub_header(tft, theme, "BLUETOOTH");
-    s.btinfo_last_check_ms = 0;
-    s.btinfo_last_conn = false;
-    s.btinfo_last_ble = false;
-    s.btinfo_last_spp = false;
-    s.btinfo_last_name[0] = '\0';
-    s.btinfo_last_mac[0] = '\0';
-    s.btinfo_last_artist[0] = '\0';
-    s.btinfo_last_title[0] = '\0';
-    s.btinfo_last_album[0] = '\0';
-    s.btinfo_last_pair_s = 0xFFFFFFFFu;
+    s.btinfo.last_check_ms = 0;
+    s.btinfo.last_conn = false;
+    s.btinfo.last_ble = false;
+    s.btinfo.last_spp = false;
+    s.btinfo.last_name[0] = '\0';
+    s.btinfo.last_mac[0] = '\0';
+    s.btinfo.last_artist[0] = '\0';
+    s.btinfo.last_title[0] = '\0';
+    s.btinfo.last_album[0] = '\0';
+    s.btinfo.last_pair_s = 0xFFFFFFFFu;
 
     page_btinfo_update(tft, theme, s, svc, now_ms);
 }
 
 void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
                         const UiServices &svc, int64_t now_ms) {
-    if (s.btinfo_last_check_ms != 0 && (now_ms - s.btinfo_last_check_ms) < 250) {
+    if (s.btinfo.last_check_ms != 0 && (now_ms - s.btinfo.last_check_ms) < 250) {
         return;
     }
-    s.btinfo_last_check_ms = now_ms;
+    s.btinfo.last_check_ms = now_ms;
 
     snapshot_config(svc, s.scratch_cfg);
     const cfg::AppConfig &cfg = s.scratch_cfg;
@@ -669,27 +653,27 @@ void page_btinfo_update(St7796Spi &tft, const UiTheme &theme, UiState &s,
         draw_param_card(tft, theme, bt_info_rect(idx), lbl, clipped, false);
     };
 
-    const bool changed = (s.btinfo_last_conn != conn || s.btinfo_last_ble != ble ||
-                          s.btinfo_last_spp != spp ||
-                          std::strncmp(s.btinfo_last_name, cfg.bt_name, sizeof(s.btinfo_last_name) - 1) != 0 ||
-                          std::strcmp(s.btinfo_last_mac, mac) != 0 ||
-                          std::strcmp(s.btinfo_last_artist, artist) != 0 ||
-                          std::strcmp(s.btinfo_last_title, title) != 0 ||
-                          std::strcmp(s.btinfo_last_album, album) != 0 ||
-                          s.btinfo_last_pair_s != pair_s);
-    if (!changed && s.btinfo_last_mac[0] != '\0') {
+    const bool changed = (s.btinfo.last_conn != conn || s.btinfo.last_ble != ble ||
+                          s.btinfo.last_spp != spp ||
+                          std::strncmp(s.btinfo.last_name, cfg.bt_name, sizeof(s.btinfo.last_name) - 1) != 0 ||
+                          std::strcmp(s.btinfo.last_mac, mac) != 0 ||
+                          std::strcmp(s.btinfo.last_artist, artist) != 0 ||
+                          std::strcmp(s.btinfo.last_title, title) != 0 ||
+                          std::strcmp(s.btinfo.last_album, album) != 0 ||
+                          s.btinfo.last_pair_s != pair_s);
+    if (!changed && s.btinfo.last_mac[0] != '\0') {
         return;
     }
 
-    s.btinfo_last_conn = conn;
-    s.btinfo_last_ble = ble;
-    s.btinfo_last_spp = spp;
-    std::snprintf(s.btinfo_last_name, sizeof(s.btinfo_last_name), "%.31s", cfg.bt_name);
-    std::snprintf(s.btinfo_last_mac, sizeof(s.btinfo_last_mac), "%s", mac);
-    std::snprintf(s.btinfo_last_artist, sizeof(s.btinfo_last_artist), "%s", artist);
-    std::snprintf(s.btinfo_last_title, sizeof(s.btinfo_last_title), "%s", title);
-    std::snprintf(s.btinfo_last_album, sizeof(s.btinfo_last_album), "%s", album);
-    s.btinfo_last_pair_s = pair_s;
+    s.btinfo.last_conn = conn;
+    s.btinfo.last_ble = ble;
+    s.btinfo.last_spp = spp;
+    std::snprintf(s.btinfo.last_name, sizeof(s.btinfo.last_name), "%.31s", cfg.bt_name);
+    std::snprintf(s.btinfo.last_mac, sizeof(s.btinfo.last_mac), "%s", mac);
+    std::snprintf(s.btinfo.last_artist, sizeof(s.btinfo.last_artist), "%s", artist);
+    std::snprintf(s.btinfo.last_title, sizeof(s.btinfo.last_title), "%s", title);
+    std::snprintf(s.btinfo.last_album, sizeof(s.btinfo.last_album), "%s", album);
+    s.btinfo.last_pair_s = pair_s;
 
     {
         const Rect r = bt_info_rect(0);
@@ -763,7 +747,7 @@ bool page_btinfo_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) 
         } else {
             svc.bt->open_pairing_window();
         }
-        s.btinfo_last_check_ms = 0;
+        s.btinfo.last_check_ms = 0;
         return true;
     }
     if (kRectSubBack.contains(x, y)) {
@@ -791,16 +775,16 @@ void page_general_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
     draw_led_indicator(tft, theme, kGenLeds[0], "IO34", hsb != 0);
     draw_led_indicator(tft, theme, kGenLeds[1], "IO35", lsb != 0);
 
-    s.gen_last_boot0 = boot0;
-    s.gen_last_spdif = spdif;
-    s.gen_last_hsb = hsb;
-    s.gen_last_lsb = lsb;
-    s.gen_last_field = -1;
+    s.gen.last_boot0 = boot0;
+    s.gen.last_spdif = spdif;
+    s.gen.last_hsb = hsb;
+    s.gen.last_lsb = lsb;
+    s.gen.last_field = -1;
     page_general_update(tft, theme, s);
 }
 
 void general_toggle(UiState &s) {
-    if (s.gen_field == 0) {
+    if (s.gen.field == 0) {
         hal::GpioCtrl::toggle_stm32_boot0();
     } else {
         hal::GpioCtrl::set_spdif_switch(!hal::GpioCtrl::get_spdif_switch());
@@ -813,27 +797,27 @@ void page_general_update(St7796Spi &tft, const UiTheme &theme, UiState &s) {
     const uint8_t hsb = gpio_get_level(pins::kStm32FrHsb) ? 1U : 0U;
     const uint8_t lsb = gpio_get_level(pins::kStm32FrLsb) ? 1U : 0U;
 
-    if (s.gen_last_boot0 != boot0) {
+    if (s.gen.last_boot0 != boot0) {
         draw_switch_row(tft, theme, kGenBoot0, "Mode Boot STM32", boot0);
-        s.gen_last_boot0 = boot0;
+        s.gen.last_boot0 = boot0;
     }
-    if (s.gen_last_spdif != spdif) {
+    if (s.gen.last_spdif != spdif) {
         draw_switch_row(tft, theme, kGenSpdif, "Entrée SPDIF", spdif);
-        s.gen_last_spdif = spdif;
+        s.gen.last_spdif = spdif;
     }
-    if (s.gen_last_hsb != hsb) {
+    if (s.gen.last_hsb != hsb) {
         draw_led_indicator(tft, theme, kGenLeds[0], "IO34", hsb != 0);
-        s.gen_last_hsb = hsb;
+        s.gen.last_hsb = hsb;
     }
-    if (s.gen_last_lsb != lsb) {
+    if (s.gen.last_lsb != lsb) {
         draw_led_indicator(tft, theme, kGenLeds[1], "IO35", lsb != 0);
-        s.gen_last_lsb = lsb;
+        s.gen.last_lsb = lsb;
     }
-    if (s.gen_last_field != s.gen_field) {  // cadre télécommande (l'ancien d'abord : les cadres se touchent)
+    if (s.gen.last_field != s.gen.field) {  // cadre télécommande (l'ancien d'abord : les cadres se touchent)
         draw_focus_ring(tft, theme, kGenBoot0, false);
         draw_focus_ring(tft, theme, kGenSpdif, false);
-        draw_focus_ring(tft, theme, (s.gen_field == 0) ? kGenBoot0 : kGenSpdif, true);
-        s.gen_last_field = s.gen_field;
+        draw_focus_ring(tft, theme, (s.gen.field == 0) ? kGenBoot0 : kGenSpdif, true);
+        s.gen.last_field = s.gen.field;
     }
 }
 
@@ -847,7 +831,7 @@ bool page_general_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc)
     }
     // L'affichage suit l'état réel des broches (page_general_update)
     if (kGenBoot0.contains(x, y) || kGenSpdif.contains(x, y)) {
-        s.gen_field = kGenBoot0.contains(x, y) ? 0 : 1;
+        s.gen.field = kGenBoot0.contains(x, y) ? 0 : 1;
         general_toggle(s);
         return true;
     }

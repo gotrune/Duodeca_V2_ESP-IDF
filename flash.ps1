@@ -1,23 +1,47 @@
+﻿# Compile (copie locale, voir build.ps1) puis flashe l'ampli par USB.
+#
+# Fermer Duodeca V2 avant : il garde le port série ouvert.
+#
+# Usage :
+#   .\flash.ps1                          # TFT sur COM5
+#   .\flash.ps1 -Variant lcd2x16 -Port COM6
+#   .\flash.ps1 -Backup                  # sauvegarde complète de la flash (4 Mo) avant d'écrire
+#   .\flash.ps1 -Monitor                 # moniteur série après le flash
+
 param (
     [ValidateSet("tft", "lcd2x16")]
     [string]$Variant = "tft",
     [string]$Port = "COM5",
-    [switch]$Monitor = $false
+    [string]$BuildRoot = "C:\Temp\duodeca_v2_build",
+    [string]$BackupDir = "C:\Temp\duodeca_backup",
+    [switch]$Backup,
+    [switch]$Monitor
 )
 
-$env:IDF_TOOLS_PATH = "C:\Espressif"
-$env:IDF_PATH = "C:\Espressif\frameworks\esp-idf-v5.3.5"
+$ErrorActionPreference = "Stop"
+$penv = Join-Path $env:USERPROFILE ".platformio\penv\Scripts"
+$pio = Join-Path $penv "pio.exe"
 
-. "C:\Espressif\frameworks\esp-idf-v5.3.5\export.ps1"
+& "$PSScriptRoot\build.ps1" -Variant $Variant -BuildRoot $BuildRoot
 
-Set-Location "$PSScriptRoot"
+if ($Backup) {
+    $esptool = Join-Path $env:USERPROFILE ".platformio\packages\tool-esptoolpy\esptool.py"
+    New-Item -ItemType Directory -Force $BackupDir | Out-Null
+    $out = Join-Path $BackupDir ("ampli_{0}_{1:yyyyMMdd_HHmm}.bin" -f $Variant, (Get-Date))
+    Write-Host "Sauvegarde de la flash -> $out" -ForegroundColor Cyan
+    # 460800 bauds : 921600 donne « Invalid head of packet » à la lecture
+    & (Join-Path $penv "python.exe") $esptool --chip esp32 -p $Port -b 460800 read_flash 0 0x400000 $out
+    if ($LASTEXITCODE -ne 0) { throw "Sauvegarde impossible : flash annulé." }
+}
 
-$buildDir = "C:\Temp\dsproamp_build_$Variant"
-$sdkDefaults = "sdkconfig.defaults;sdkconfig.defaults.$Variant"
-$sdkFile = "sdkconfig.esp32dev_$Variant"
-
-if ($Monitor) {
-    python "$env:IDF_PATH\tools\idf.py" -B $buildDir -D "SDKCONFIG=$sdkFile" -D "SDKCONFIG_DEFAULTS=$sdkDefaults" -p $Port flash monitor
-} else {
-    python "$env:IDF_PATH\tools\idf.py" -B $buildDir -D "SDKCONFIG=$sdkFile" -D "SDKCONFIG_DEFAULTS=$sdkDefaults" -p $Port flash
+$e = "esp32dev_$Variant"
+Push-Location $BuildRoot
+try {
+    & $pio run -e $e -t upload --upload-port $Port
+    if ($LASTEXITCODE -ne 0) { throw "Échec du flash" }
+    if ($Monitor) {
+        & $pio device monitor -e $e --port $Port
+    }
+} finally {
+    Pop-Location
 }

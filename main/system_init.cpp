@@ -264,6 +264,7 @@ esp_err_t system_init(AppContext &ctx) {
         &ctx.config,
         ctx.input_queue,
         &ctx.dsp_map,
+        ctx.command_queue,
     });
     ctx.display.set_page(ui::PageId::Main);
     boot.step(ctx.display.start_ui_task(task_cfg::kCoreUiControl,

@@ -118,4 +118,31 @@ void band_param_adjust(const UiServices &svc, uint8_t band, int param, int dir, 
 /** @brief Clavier numérique sur le contrôle n° `index` (et `index2` s'il est lié, sinon -1). */
 void open_ctrl_keypad(UiState &s, const UiServices &svc, int index, int index2, PageId return_page);
 
+// =============================================================================
+// Table des pages (ui_pages/page_table.cpp)
+// =============================================================================
+
+/** Contexte commun des pages : ce dont les fonctions de dessin et de toucher ont besoin. */
+struct PageCtx {
+    St7796Spi &tft;
+    const UiTheme &theme;
+    UiState &s;
+    const UiServices &svc;
+    const UiDrivers &drv;
+    int64_t now_ms;
+    bool theme_changed = false;  // mis à vrai par une page qui change de thème (Écran)
+};
+
+/** Fonctions d'une page : premier dessin, mise à jour partielle, toucher. */
+struct PageOps {
+    PageId id;
+    void (*begin)(PageCtx &ctx);
+    void (*update)(PageCtx &ctx);
+    void (*touch)(PageCtx &ctx, int16_t x, int16_t y);
+};
+
+/** Fonctions de la page `id` (page de démarrage si inconnue). */
+const PageOps &page_ops(PageId id);
+size_t page_table_size();
+
 }  // namespace dsproamp::ui

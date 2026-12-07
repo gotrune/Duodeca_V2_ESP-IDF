@@ -26,26 +26,26 @@ bool snapshot_config(const UiServices &svc, cfg::AppConfig &out_cfg) {
 void open_numeric_keypad(UiState &s, const char *title, KeypadTarget target,
                          uint8_t eq_idx, const char *init_val, uint8_t max_len,
                          bool dec_allowed, bool neg_allowed, PageId return_page) {
-    std::snprintf(s.keypad_title, sizeof(s.keypad_title), "%s",
+    std::snprintf(s.keypad.title, sizeof(s.keypad.title), "%s",
                   (title != nullptr) ? title : "");
-    std::snprintf(s.keypad_val, sizeof(s.keypad_val), "%s",
+    std::snprintf(s.keypad.val, sizeof(s.keypad.val), "%s",
                   (init_val != nullptr) ? init_val : "0");
-    s.keypad_last_val[0] = '\0';
-    s.keypad_target = target;
-    s.keypad_eq_idx = eq_idx;
-    s.keypad_max_len = std::min<uint8_t>(max_len, sizeof(s.keypad_val) - 1);
-    s.keypad_dec = dec_allowed;
-    s.keypad_neg = neg_allowed;
-    s.keypad_return_page = return_page;
+    s.keypad.last_val[0] = '\0';
+    s.keypad.target = target;
+    s.keypad.eq_idx = eq_idx;
+    s.keypad.max_len = std::min<uint8_t>(max_len, sizeof(s.keypad.val) - 1);
+    s.keypad.dec = dec_allowed;
+    s.keypad.neg = neg_allowed;
+    s.keypad.return_page = return_page;
     request_page(s, PageId::NumericKeypad);
 }
 
 void open_azerty_keyboard(UiState &s, const char *initial_text, uint8_t max_len) {
     const char *src = (initial_text != nullptr) ? initial_text : "";
-    std::snprintf(s.azerty_text, sizeof(s.azerty_text), "%s", src);
-    std::snprintf(s.azerty_orig_text, sizeof(s.azerty_orig_text), "%s", src);
-    s.azerty_last_text[0] = '\0';
-    s.azerty_max_len = std::min<uint8_t>(max_len, sizeof(s.azerty_text) - 1);
+    std::snprintf(s.azerty.text, sizeof(s.azerty.text), "%s", src);
+    std::snprintf(s.azerty.orig_text, sizeof(s.azerty.orig_text), "%s", src);
+    s.azerty.last_text[0] = '\0';
+    s.azerty.max_len = std::min<uint8_t>(max_len, sizeof(s.azerty.text) - 1);
     request_page(s, PageId::AzertyKeyboard);
 }
 

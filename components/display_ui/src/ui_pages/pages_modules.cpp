@@ -40,13 +40,13 @@ bool mod_item(const UiServices &svc, int pos, dspmap::CtrlItem &it, float &v) {
 
 void clamp_selection(UiState &s, int n) {
     if (n <= 0) {
-        s.mod_sel = 0;
-        s.mod_first = 0;
+        s.mod.sel = 0;
+        s.mod.first = 0;
         return;
     }
-    s.mod_sel = std::clamp(s.mod_sel, 0, n - 1);
-    if (s.mod_sel < s.mod_first || s.mod_sel >= s.mod_first + kRowsPerPage) {
-        s.mod_first = (s.mod_sel / kRowsPerPage) * kRowsPerPage;
+    s.mod.sel = std::clamp(s.mod.sel, 0, n - 1);
+    if (s.mod.sel < s.mod.first || s.mod.sel >= s.mod.first + kRowsPerPage) {
+        s.mod.first = (s.mod.sel / kRowsPerPage) * kRowsPerPage;
     }
 }
 
@@ -91,7 +91,7 @@ void modules_adjust(UiState &s, const UiServices &svc, int index, int steps) {
     if (it.family == dspmap::CtrlFamily::Bool) {
         next = (steps > 0) ? 1.0f : 0.0f;
     }
-    svc.dsp_map->ctrl_set(it.id, next);
+    ui_ctrl_set(svc, it.id, next);
     (void)s;
 }
 
@@ -101,22 +101,22 @@ void modules_select(UiState &s, const UiServices &svc, int dir) {
         return;
     }
     // Position -1 : sélecteur COMPRESSEURS / AUTRES BLOCS (télécommande, bouton)
-    const int cur = s.mod_seg_focus ? -1 : s.mod_sel;
+    const int cur = s.mod.seg_focus ? -1 : s.mod.sel;
     const int next = ((cur + 1 + dir) % (n + 1) + (n + 1)) % (n + 1) - 1;
-    s.mod_seg_focus = (next < 0);
-    if (next >= 0) s.mod_sel = next;
+    s.mod.seg_focus = (next < 0);
+    if (next >= 0) s.mod.sel = next;
     clamp_selection(s, n);
 }
 
 void modules_ok(UiState &s, const UiServices &svc) {
-    if (s.mod_seg_focus) {
+    if (s.mod.seg_focus) {
         if (ctrl_view(svc).comp_count > 0) request_page(s, PageId::Comp);
         return;
     }
     dspmap::CtrlItem it{};
     float v = 0.0f;
-    if (mod_item(svc, s.mod_sel, it, v) && it.family == dspmap::CtrlFamily::Bool) {
-        modules_adjust(s, svc, s.mod_sel, (v >= 0.5f) ? -1 : +1);
+    if (mod_item(svc, s.mod.sel, it, v) && it.family == dspmap::CtrlFamily::Bool) {
+        modules_adjust(s, svc, s.mod.sel, (v >= 0.5f) ? -1 : +1);
     }
 }
 
@@ -126,9 +126,9 @@ void page_modules_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
     const CtrlView &cv = ctrl_view(svc);
     draw_segments(tft, theme, kModSegs, kModSegLabels, 2, 1, (cv.comp_count > 0) ? 0x03 : 0x02);
     clamp_selection(s, cv.other_count);
-    s.mod_last_sel = -2;
-    s.mod_last_first = -1;
-    s.mod_last_gen = cv.generation;
+    s.mod.last_sel = -2;
+    s.mod.last_first = -1;
+    s.mod.last_gen = cv.generation;
     if (mod_paged(cv.other_count)) {
         draw_flat_button(tft, theme, kRectPrev, "<", theme.accent_secondary);
         draw_flat_button(tft, theme, kRectNext, ">", theme.accent_secondary);
@@ -138,8 +138,8 @@ void page_modules_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const 
 
 void page_modules_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc) {
     const CtrlView &cv = ctrl_view(svc);
-    if (cv.generation != s.mod_last_gen) {  // nouvelle map : tout redessiner
-        s.mod_last_gen = cv.generation;
+    if (cv.generation != s.mod.last_gen) {  // nouvelle map : tout redessiner
+        s.mod.last_gen = cv.generation;
         if (cv.other_count == 0) {
             request_page(s, tab_target(Tab::Comp, svc));
         }
@@ -148,9 +148,9 @@ void page_modules_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const
     }
     const int n = cv.other_count;
     clamp_selection(s, n);
-    const bool page_changed = (s.mod_first != s.mod_last_first);
+    const bool page_changed = (s.mod.first != s.mod.last_first);
     for (int row = 0; row < kRowsPerPage; ++row) {
-        const int pos = s.mod_first + row;
+        const int pos = s.mod.first + row;
         const Rect r = row_rect(row, n);
         dspmap::CtrlItem it{};
         float v = 0.0f;
@@ -160,20 +160,20 @@ void page_modules_update(St7796Spi &tft, const UiTheme &theme, UiState &s, const
             }
             continue;
         }
-        const int eff = s.mod_seg_focus ? -1 : s.mod_sel;
+        const int eff = s.mod.seg_focus ? -1 : s.mod.sel;
         const bool sel = (pos == eff);
-        const bool full = page_changed || (sel != (pos == s.mod_last_sel));
-        if (full || v != s.mod_last_vals[row]) {
+        const bool full = page_changed || (sel != (pos == s.mod.last_sel));
+        if (full || v != s.mod.last_vals[row]) {
             draw_row(tft, theme, r, it, v, sel, full);
-            s.mod_last_vals[row] = v;
+            s.mod.last_vals[row] = v;
         }
     }
-    const int eff = s.mod_seg_focus ? -1 : s.mod_sel;
-    if ((eff == -1) != (s.mod_last_sel == -1)) {
+    const int eff = s.mod.seg_focus ? -1 : s.mod.sel;
+    if ((eff == -1) != (s.mod.last_sel == -1)) {
         draw_focus_ring(tft, theme, kModSegs, eff == -1);
     }
-    s.mod_last_sel = eff;
-    s.mod_last_first = s.mod_first;
+    s.mod.last_sel = eff;
+    s.mod.last_first = s.mod.first;
 }
 
 bool page_modules_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc) {
@@ -190,24 +190,24 @@ bool page_modules_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc)
     }
     const int n = cv.other_count;
     if (mod_paged(n) && (kRectPrev.contains(x, y) || kRectNext.contains(x, y))) {
-        const int next = s.mod_first + (kRectNext.contains(x, y) ? kRowsPerPage : -kRowsPerPage);
+        const int next = s.mod.first + (kRectNext.contains(x, y) ? kRowsPerPage : -kRowsPerPage);
         if (next >= 0 && next < n) {
-            s.mod_first = next;
-            s.mod_sel = next;
-            s.mod_seg_focus = false;
+            s.mod.first = next;
+            s.mod.sel = next;
+            s.mod.seg_focus = false;
         }
         return true;
     }
     for (int row = 0; row < kRowsPerPage; ++row) {
-        const int pos = s.mod_first + row;
+        const int pos = s.mod.first + row;
         const Rect r = row_rect(row, n);
         dspmap::CtrlItem it{};
         float v = 0.0f;
         if (!r.contains(x, y) || !mod_item(svc, pos, it, v)) {
             continue;
         }
-        s.mod_sel = pos;
-        s.mod_seg_focus = false;
+        s.mod.sel = pos;
+        s.mod.seg_focus = false;
         if (it.family == dspmap::CtrlFamily::Bool) {
             if (x >= r.x + r.w - 118) {
                 modules_adjust(s, svc, pos, (v >= 0.5f) ? -1 : +1);

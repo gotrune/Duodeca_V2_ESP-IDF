@@ -6,6 +6,7 @@
 #include "config_manager.hpp"
 #include "display_ui.hpp"
 #include "tas5760m.hpp"
+#include "ui_actions.hpp"
 
 namespace dsproamp::input {
 struct IrEvent;
@@ -69,6 +70,202 @@ struct UiDrivers {
     Lcd16x2Pcf8574 *lcd16x2 = nullptr;
 };
 
+/** Page Initialization (démarrage). */
+struct InitPageState {
+    char title[32] = "Demarrage Duodeca";
+    char status[48] = "Initialisation...";
+    uint8_t progress = 0;
+    uint8_t last_progress = 255;
+    char last_title[32] = "";
+    char last_status[48] = "";
+};
+
+/** Page Main (accueil) : dernières valeurs dessinées. */
+struct HomePageState {
+    float last_vol = -999.0f;
+    int16_t last_vol_steps = -1;
+    float last_bal = -999.0f;
+    uint8_t last_src = 255;
+    bool last_vol_sel = false;
+    bool last_bal_sel = false;
+    bool last_src_sel = false;
+    int last_focus = -1;  // onglet visé par la télécommande
+    bool last_bt_conn = false;
+    bool last_playing = false;
+    uint8_t last_bt_src = 255;
+    char last_bt_text[64] = "";
+};
+
+/** Page Eq. */
+struct EqPageState {
+    uint8_t last_idx = 255;
+    float last_freq = -999.0f;
+    float last_gain = -999.0f;
+    float last_q = -999.0f;
+    uint8_t last_type = 255;
+    bool last_enabled = false;
+    int last_sel = -1;
+};
+
+/** Page Filters. */
+struct FiltersPageState {
+    int line = 0;
+    int side = 0;   // 0 = passe-haut, 1 = passe-bas
+    int field = 2;  // 0 voie (télécommande), 2 fréquence, 3 gain, 4 Q, 5 type
+};
+
+/** Page Comp. */
+struct CompPageState {
+    int unit = 0;
+    int side = 2;  // 0 = G, 1 = D, 2 = G+D
+    int field = 0; // -1 sélecteur, 0 seuil, 1 gain, 2 voie, 3 compresseur
+};
+
+/** Pages Comp / Modules (contrôles génériques de la map). */
+struct ModulesPageState {
+    bool seg_focus = false;  // télécommande : sélecteur COMPRESSEURS / AUTRES BLOCS
+    int sel = 0;
+    int first = 0;
+    float last_vals[4] = {};
+    int last_sel = -1;
+    int last_first = -1;
+    uint32_t last_gen = 0;
+};
+
+/** Page Delay. */
+struct DelayPageState {
+    float last_vals[3] = {-999.0f, -999.0f, -999.0f};
+    uint8_t last_fs = 255;
+    int last_sel = -1;
+};
+
+/** Page AnalogVolume. */
+struct AnalogVolumePageState {
+    bool linked = true;  // G et D réglés ensemble (si les deux rôles existent)
+    float last_vals[2] = {-999.0f, -999.0f};
+    int last_sel = -1;
+    bool last_linked = false;
+};
+
+/** Page Config. */
+struct ConfigPageState {
+    int last_ir_idx = -1;
+    bool last_ir_active = false;
+};
+
+/** Page Amp. */
+struct AmpPageState {
+    int last_field = -1;
+    uint8_t last_a1 = 255;
+    uint8_t last_d1 = 255;
+    uint8_t last_a2 = 255;
+    uint8_t last_d2 = 255;
+    uint8_t last_pwm = 255;
+    uint8_t last_fs = 255;
+    uint8_t last_errors[2][4] = {
+        {255, 255, 255, 255},
+        {255, 255, 255, 255},
+    };
+    int64_t last_err_check_ms = 0;
+};
+
+/** Page Registers. */
+struct RegistersPageState {
+    uint8_t last_vals[2][8] = {
+        {255, 255, 255, 255, 255, 255, 255, 255},
+        {255, 255, 255, 255, 255, 255, 255, 255},
+    };
+    int64_t last_check_ms = 0;
+};
+
+/** Page LcdConfig (réglages de l'écran). */
+struct LcdConfigPageState {
+    int last_field = -1;
+    uint8_t last_brightness = 255;
+    uint16_t last_timeout_ms = 0xFFFF;
+    uint8_t last_theme = 255;
+};
+
+/** Page BluetoothInfo. */
+struct BtInfoPageState {
+    int64_t last_check_ms = 0;
+    bool last_conn = false;
+    bool last_ble = false;
+    bool last_spp = false;
+    char last_name[32] = "";
+    char last_mac[18] = "";
+    char last_artist[64] = "";
+    char last_title[64] = "";
+    char last_album[64] = "";
+    uint32_t last_pair_s = 0xFFFFFFFFu;  // secondes restantes de la fenêtre d'appairage
+};
+
+/** Page General. */
+struct GeneralPageState {
+    int field = 0;           // page Général : 0 Boot STM32, 1 SPDIF
+    int last_field = -1;
+    bool last_boot0 = false;
+    bool last_spdif = false;
+    uint8_t last_hsb = 255;
+    uint8_t last_lsb = 255;
+};
+
+/** Page Calib. */
+struct CalibPageState {
+    CalibState state = CalibState::Idle;
+    uint8_t corner = 0;
+    uint8_t sample_count = 0;
+    int32_t accum_x = 0;
+    int32_t accum_y = 0;
+    int32_t corners[8] = {};
+    int64_t wait_until_ms = 0;
+    int64_t done_ms = 0;
+};
+
+/** Page NumericKeypad. */
+struct KeypadPageState {
+    KeypadTarget target = KeypadTarget::None;
+    uint8_t eq_idx = 1;
+    uint8_t max_len = 8;
+    bool dec = true;
+    bool neg = true;
+    char title[24] = "";
+    char val[16] = "0";
+    char last_val[16] = "";
+    int last_hl = -1;
+    PageId return_page = PageId::Main;
+    uint16_t ctrl_id = 0;
+    uint16_t ctrl_id2 = 0;  // voie liée (0 = aucune)
+    float min = 0.0f;
+    float max = 0.0f;
+    float step = 0.5f;
+};
+
+/** Page AzertyKeyboard. */
+struct AzertyPageState {
+    int sel = 0;          // touche du clavier AZERTY choisie à la télécommande
+    int last_sel = -1;
+    char text[32] = "";
+    char last_text[32] = "";
+    char orig_text[32] = "";
+    uint8_t max_len = 20;
+};
+
+/** Variante LCD 16x2 (menus de l'afficheur 2 lignes). */
+struct Lcd16x2State {
+    uint8_t page = 0;
+    int index_menu = 0;
+    uint8_t eq_pos = 1;
+    bool amp_select = false;
+    bool need_redraw = true;
+    bool blink_on = true;
+    int64_t last_refresh_ms = 0;
+    int64_t last_blink_ms = 0;
+    int64_t menu_activity_ms = 0;
+    int64_t bl_activity_ms = 0;
+    bool bl_is_on = true;
+};
+
 struct UiState {
     int selected_param = param_id::kMainVolume;
     uint8_t current_eq_index = 1;
@@ -79,7 +276,6 @@ struct UiState {
     int ir_config_index = 0;
     bool ir_config_active = false;
     int selected_keypad_key = 15;
-
     bool screen_off = false;
     int64_t last_activity_ms = 0;
     int64_t input_block_until_ms = 0;
@@ -88,176 +284,35 @@ struct UiState {
     uint8_t touch_misses = 0;
     bool touch_repeatable = false;  // la zone touchée accepte la répétition (+, -, curseur)
     bool force_redraw = false;
-
     PageId *current_page_ptr = nullptr;
     PageId previous_page = PageId::Main;
     bool pending_page_change = false;
     PageId requested_page = PageId::Main;
     ThemeId theme_id = ThemeId::ObsidianGlow;
-
-    // Page Initialization
-    char init_title[32] = "Demarrage Duodeca";
-    char init_status[48] = "Initialisation...";
-    uint8_t init_progress = 0;
-    uint8_t last_init_progress = 255;
-    char last_init_title[32] = "";
-    char last_init_status[48] = "";
-
-    // Page Main
-    float main_last_vol = -999.0f;
-    int16_t main_last_vol_steps = -1;
-    float main_last_bal = -999.0f;
-    uint8_t main_last_src = 255;
-    bool main_last_vol_sel = false;
-    bool main_last_bal_sel = false;
-    bool main_last_src_sel = false;
-    int main_last_focus = -1;  // onglet visé par la télécommande
-    bool main_last_bt_conn = false;
-    bool main_last_playing = false;
-    uint8_t main_last_bt_src = 255;
-    char main_last_bt_text[64] = "";
-
-    // Page EQ
-    uint8_t eq_last_idx = 255;
-    float eq_last_freq = -999.0f;
-    float eq_last_gain = -999.0f;
-    float eq_last_q = -999.0f;
-    uint8_t eq_last_type = 255;
-    bool eq_last_enabled = false;
-    int eq_last_sel = -1;
-
-    // Page Filters
-    int flt_line = 0;
-    int flt_side = 0;   // 0 = passe-haut, 1 = passe-bas
-    int flt_field = 2;  // 0 voie (télécommande), 2 fréquence, 3 gain, 4 Q, 5 type
-
-    // Page Comp
-    int comp_unit = 0;
-    int comp_side = 2;  // 0 = G, 1 = D, 2 = G+D
-    int comp_field = 0; // -1 sélecteur, 0 seuil, 1 gain, 2 voie, 3 compresseur
-    bool mod_seg_focus = false;  // télécommande : sélecteur COMPRESSEURS / AUTRES BLOCS
     bool out_seg_focus = false;  // télécommande : sélecteur DELAIS / VOLUMES
-    int gen_field = 0;           // page Général : 0 Boot STM32, 1 SPDIF
-    int gen_last_field = -1;
-    int azerty_sel = 0;          // touche du clavier AZERTY choisie à la télécommande
-    int azerty_last_sel = -1;
-
-    // Page Delay
-    float delay_last_vals[3] = {-999.0f, -999.0f, -999.0f};
-    uint8_t delay_last_fs = 255;
-    int delay_last_sel = -1;
-
-    // Page AnalogVolume
     int selected_avol_index = 0;
-    bool avol_linked = true;  // G et D réglés ensemble (si les deux rôles existent)
-    float avol_last_vals[2] = {-999.0f, -999.0f};
-    int avol_last_sel = -1;
-    bool avol_last_linked = false;
-
-    // Page Modules (contrôles génériques de la map)
-    int mod_sel = 0;
-    int mod_first = 0;
-    float mod_last_vals[4] = {};
-    int mod_last_sel = -1;
-    int mod_last_first = -1;
-    uint32_t mod_last_gen = 0;
-
-    // Page Config
-    int cfg_last_ir_idx = -1;
-    bool cfg_last_ir_active = false;
-
-    // Page Amp & Registers
-    int amp_last_field = -1;
-    uint8_t amp_last_a1 = 255;
-    uint8_t amp_last_d1 = 255;
-    uint8_t amp_last_a2 = 255;
-    uint8_t amp_last_d2 = 255;
-    uint8_t amp_last_pwm = 255;
-    uint8_t amp_last_fs = 255;
-    uint8_t amp_last_errors[2][4] = {
-        {255, 255, 255, 255},
-        {255, 255, 255, 255},
-    };
-    int64_t amp_last_err_check_ms = 0;
-
-    uint8_t reg_last_vals[2][8] = {
-        {255, 255, 255, 255, 255, 255, 255, 255},
-        {255, 255, 255, 255, 255, 255, 255, 255},
-    };
-    int64_t reg_last_check_ms = 0;
-
-    // Page LcdConfig
-    int lcd_last_field = -1;
-    uint8_t lcd_last_brightness = 255;
-    uint16_t lcd_last_timeout_ms = 0xFFFF;
-    uint8_t lcd_last_theme = 255;
-
-    // Page BluetoothInfo
-    int64_t btinfo_last_check_ms = 0;
-    bool btinfo_last_conn = false;
-    bool btinfo_last_ble = false;
-    bool btinfo_last_spp = false;
-    char btinfo_last_name[32] = "";
-    char btinfo_last_mac[18] = "";
-    char btinfo_last_artist[64] = "";
-    char btinfo_last_title[64] = "";
-    char btinfo_last_album[64] = "";
-    uint32_t btinfo_last_pair_s = 0xFFFFFFFFu;  // secondes restantes de la fenêtre d'appairage
-
-    // Page General
-    bool gen_last_boot0 = false;
-    bool gen_last_spdif = false;
-    uint8_t gen_last_hsb = 255;
-    uint8_t gen_last_lsb = 255;
-
-    // Page Calib
-    CalibState calib_state = CalibState::Idle;
-    uint8_t calib_corner = 0;
-    uint8_t calib_sample_count = 0;
-    int32_t calib_accum_x = 0;
-    int32_t calib_accum_y = 0;
-    int32_t calib_corners[8] = {};
-    int64_t calib_wait_until_ms = 0;
-    int64_t calib_done_ms = 0;
-
-    // NumericKeypad
-    KeypadTarget keypad_target = KeypadTarget::None;
-    uint8_t keypad_eq_idx = 1;
-    uint8_t keypad_max_len = 8;
-    bool keypad_dec = true;
-    bool keypad_neg = true;
-    char keypad_title[24] = "";
-    char keypad_val[16] = "0";
-    char keypad_last_val[16] = "";
-    int keypad_last_hl = -1;
-    PageId keypad_return_page = PageId::Main;
-    uint16_t keypad_ctrl_id = 0;
-    uint16_t keypad_ctrl_id2 = 0;  // voie liée (0 = aucune)
-    float keypad_min = 0.0f;
-    float keypad_max = 0.0f;
-    float keypad_step = 0.5f;
-
-    // AzertyKeyboard
-    char azerty_text[32] = "";
-    char azerty_last_text[32] = "";
-    char azerty_orig_text[32] = "";
-    uint8_t azerty_max_len = 20;
-
-    // LCD 16x2
-    uint8_t lcd_page = 0;
-    int lcd_index_menu = 0;
-    uint8_t lcd_eq_pos = 1;
-    bool lcd_amp_select = false;
-    bool lcd_need_redraw = true;
-    bool lcd_blink_on = true;
-    int64_t lcd_last_refresh_ms = 0;
-    int64_t lcd_last_blink_ms = 0;
-    int64_t lcd_menu_activity_ms = 0;
-    int64_t lcd_bl_activity_ms = 0;
-    bool lcd_bl_is_on = true;
-
     // Tampon de travail partagé sur ui_render pour limiter l'empreinte pile FreeRTOS
     cfg::AppConfig scratch_cfg{};
+
+    // --- État propre à chaque page (sous-structures ci-dessus) ---
+    InitPageState init{};
+    HomePageState home{};
+    EqPageState eq{};
+    FiltersPageState flt{};
+    CompPageState comp{};
+    ModulesPageState mod{};
+    DelayPageState delay{};
+    AnalogVolumePageState avol{};
+    ConfigPageState config_page{};
+    AmpPageState amp{};
+    RegistersPageState reg{};
+    LcdConfigPageState lcdcfg{};
+    BtInfoPageState btinfo{};
+    GeneralPageState gen{};
+    CalibPageState calib{};
+    KeypadPageState keypad{};
+    AzertyPageState azerty{};
+    Lcd16x2State lcd16{};
 };
 
 struct GaugeConfig {
@@ -280,6 +335,12 @@ inline constexpr const char *kSampleRateNames[4] = {"44.1 kHz", "48 kHz", "88.2 
 inline constexpr const char *kAnalogGainNames[3] = {"19.2dB", "22.6dB", "25dB  "};
 inline constexpr const char *kDigitalGainNames[4] = {"0dB ", "6dB ", "12dB", "18dB"};
 inline constexpr int kPwmMultipliers[8] = {6, 8, 10, 12, 14, 16, 20, 24};
+/** Noms courts (6 caractères au plus) pour les cases étroites, lisibles en taille 2. */
+inline constexpr const char *kFilterTypeShort[12] = {
+    "Peak", "Param", "LoShlf", "HiShlf", "LowPas", "HiPass",
+    "BandPs", "Notch", "BwLow", "BwHigh", "BsLow", "BsHigh",
+};
+
 inline constexpr const char *kFilterTypeNames[12] = {
     "Peaking", "Parametric", "LowShelf", "HighShelf",
     "Lowpass", "Highpass", "Bandpass", "Bandstop",

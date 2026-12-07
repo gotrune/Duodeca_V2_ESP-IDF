@@ -10,7 +10,7 @@ idf_component_register(
     REQUIRES
         board_hal
         audio_manager
-        command_protocol
+        duodeca_types
         freertos
         esp_ringbuf
         bt

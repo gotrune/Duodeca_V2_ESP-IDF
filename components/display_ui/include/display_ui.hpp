@@ -241,6 +241,8 @@ struct UiServices {
     cfg::ConfigManager *config = nullptr;
     QueueHandle_t input_queue = nullptr;
     dspmap::DspMapService *dsp_map = nullptr;  // profil IHM de la map active (pages, libellés)
+    /** File de la tâche commandes : les réglages de l'écran y sont déposés (ui_actions.hpp). */
+    QueueHandle_t command_queue = nullptr;
 };
 
 struct UiStats {

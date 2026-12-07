@@ -45,16 +45,16 @@ void reset_focus_for_page(PageId page, UiState &s, int64_t now_ms) {
             break;
         case PageId::Modules:
             s.selected_param = param_id::kNone;
-            s.mod_seg_focus = false;
+            s.mod.seg_focus = false;
             break;
         case PageId::Comp:
-            s.comp_field = std::max(0, std::min(s.comp_field, 1));
+            s.comp.field = std::max(0, std::min(s.comp.field, 1));
             break;
         case PageId::Filters:
-            if (s.flt_field == 0) s.flt_field = 2;
+            if (s.flt.field == 0) s.flt.field = 2;
             break;
         case PageId::General:
-            s.gen_field = 0;
+            s.gen.field = 0;
             break;
         case PageId::NumericKeypad:
             s.selected_keypad_key = 15;
@@ -118,7 +118,7 @@ void cycle_parameter(int dir, PageId page, UiState &s, const UiServices &svc) {
             s.selected_lcd_field = wrap(s.selected_lcd_field + dir, 3);
             break;
         case PageId::General:
-            s.gen_field = wrap(s.gen_field + dir, 2);
+            s.gen.field = wrap(s.gen.field + dir, 2);
             break;
         default:
             break;
@@ -137,28 +137,28 @@ void adjust_amp_field(int field, int delta, const UiServices &svc) {
         case 0: {
             const int cur = (regs[0][static_cast<size_t>(amp::Register::AnalogControl)] & 0x0C) >> 2;
             const int nxt = ((cur + delta) % 3 + 3) % 3;
-            svc.amps->set_gain(static_cast<uint8_t>(nxt), false, amp::AmpIndex::kAmp0);
+            ui_amp_set_gain(svc, static_cast<uint8_t>(nxt), false, static_cast<uint8_t>(amp::AmpIndex::kAmp0));
             amp_changed = true;
             break;
         }
         case 1: {
             const int cur = (regs[0][static_cast<size_t>(amp::Register::DigitalControl)] & 0x30) >> 4;
             const int nxt = ((cur + delta) % 4 + 4) % 4;
-            svc.amps->set_gain(static_cast<uint8_t>(nxt), true, amp::AmpIndex::kAmp0);
+            ui_amp_set_gain(svc, static_cast<uint8_t>(nxt), true, static_cast<uint8_t>(amp::AmpIndex::kAmp0));
             amp_changed = true;
             break;
         }
         case 2: {
             const int cur = (regs[1][static_cast<size_t>(amp::Register::AnalogControl)] & 0x0C) >> 2;
             const int nxt = ((cur + delta) % 3 + 3) % 3;
-            svc.amps->set_gain(static_cast<uint8_t>(nxt), false, amp::AmpIndex::kAmp1);
+            ui_amp_set_gain(svc, static_cast<uint8_t>(nxt), false, static_cast<uint8_t>(amp::AmpIndex::kAmp1));
             amp_changed = true;
             break;
         }
         case 3: {
             const int cur = (regs[1][static_cast<size_t>(amp::Register::DigitalControl)] & 0x30) >> 4;
             const int nxt = ((cur + delta) % 4 + 4) % 4;
-            svc.amps->set_gain(static_cast<uint8_t>(nxt), true, amp::AmpIndex::kAmp1);
+            ui_amp_set_gain(svc, static_cast<uint8_t>(nxt), true, static_cast<uint8_t>(amp::AmpIndex::kAmp1));
             amp_changed = true;
             break;
         }
@@ -166,26 +166,20 @@ void adjust_amp_field(int field, int delta, const UiServices &svc) {
             if (svc.audio != nullptr) {
                 const int cur = static_cast<int>(svc.audio->current_sample_rate());
                 const int nxt = ((cur + delta) % 4 + 4) % 4;
-                svc.audio->select_sample_rate(static_cast<audio::SampleRate>(nxt), false);
+                ui_select_sample_rate(svc, static_cast<uint8_t>(nxt));
             }
             break;
         case 5: {
             const int cur = (regs[0][static_cast<size_t>(amp::Register::AnalogControl)] & 0x70) >> 4;
             const int nxt = ((cur + delta) % 8 + 8) % 8;
-            svc.amps->set_pwm_mode(static_cast<uint8_t>(nxt));
+            ui_amp_set_pwm(svc, static_cast<uint8_t>(nxt));
             amp_changed = true;
             break;
         }
         default:
             break;
     }
-
-    if (amp_changed && svc.config != nullptr) {
-        svc.amps->get_cached_registers(regs);
-        svc.config->update(cfg::SaveMask::AmpRegs, [&](cfg::AppConfig &c) {
-            std::memcpy(c.amp_regs, regs, sizeof(regs));
-        });
-    }
+    (void)amp_changed;  // registres mémorisés (NVS) par la tâche commandes après l'action
 }
 
 void adjust_lcd_field(int field, int delta, UiState &s, const UiServices &svc) {
@@ -228,15 +222,15 @@ void handle_encoder_tft(int32_t raw_delta, int32_t accel_delta, PageId page,
         if (s.selected_param == param_id::kMainVolume) {
             const float v = std::clamp(cfg.volume_general_db + 0.5f * static_cast<float>(accel_delta),
                                        -100.0f, 24.0f);
-            svc.audio->set_volume_balance(v, cfg.balance_db);
+            ui_set_volume_balance(svc, v, cfg.balance_db);
         } else if (s.selected_param == param_id::kMainBalance) {
             const float b = std::clamp(cfg.balance_db + 0.5f * static_cast<float>(accel_delta),
                                        -24.0f, 24.0f);
-            svc.audio->set_volume_balance(cfg.volume_general_db, b);
+            ui_set_volume_balance(svc, cfg.volume_general_db, b);
         } else if (s.selected_param == param_id::kMainSource) {
             const uint8_t next_src = mv_step_source(cfg.src, raw_delta);
             if (next_src != cfg.src) {
-                svc.audio->select_source(static_cast<audio::AudioSource>(next_src));
+                ui_select_source(svc, static_cast<uint8_t>(next_src));
             }
         }
         return;
@@ -252,7 +246,7 @@ void handle_encoder_tft(int32_t raw_delta, int32_t accel_delta, PageId page,
     }
 
     if (page == PageId::Filters) {
-        const bool cont = (s.flt_field >= 2 && s.flt_field <= 4);
+        const bool cont = (s.flt.field >= 2 && s.flt.field <= 4);
         for (int i = 0; i < (cont ? reps : 1); ++i) filters_adjust(s, svc, dir);
         return;
     }
@@ -285,7 +279,7 @@ void handle_encoder_tft(int32_t raw_delta, int32_t accel_delta, PageId page,
         if (s.out_seg_focus) {
             if (map_view().delay_count > 0) request_page(s, PageId::Delay);
         } else if (s.selected_avol_index >= map_view().vol_count) {
-            s.avol_linked = !s.avol_linked;  // bouton G + D
+            s.avol.linked = !s.avol.linked;  // bouton G + D
         } else {
             avol_adjust(s, svc, s.selected_avol_index, 0.5f * static_cast<float>(accel_delta));
         }
@@ -293,10 +287,10 @@ void handle_encoder_tft(int32_t raw_delta, int32_t accel_delta, PageId page,
     }
 
     if (page == PageId::Modules) {
-        if (s.mod_seg_focus) {
+        if (s.mod.seg_focus) {
             modules_ok(s, svc);
         } else {
-            modules_adjust(s, svc, s.mod_sel, static_cast<int>(accel_delta));
+            modules_adjust(s, svc, s.mod.sel, static_cast<int>(accel_delta));
         }
         return;
     }
@@ -314,7 +308,7 @@ void handle_encoder_tft(int32_t raw_delta, int32_t accel_delta, PageId page,
         const float max_ms = mv_delay_max_ms(s.selected_delay_index, cfg.framerate);
         const float new_ms = std::clamp(cfg.delays_ms[cell - 1] + 0.5f * static_cast<float>(accel_delta),
                                         0.0f, max_ms);
-        svc.audio->set_delay_ms(cell, new_ms);
+        ui_set_delay(svc, cell, new_ms);
     }
 }
 
@@ -349,7 +343,7 @@ void ir_menu(bool long_press, PageId page, UiState &s, const UiServices &svc) {
         return;
     }
     switch (page) {
-        case PageId::NumericKeypad: request_page(s, s.keypad_return_page); return;
+        case PageId::NumericKeypad: request_page(s, s.keypad.return_page); return;
         case PageId::AzertyKeyboard: request_page(s, PageId::BluetoothInfo); return;
         case PageId::Calib: request_page(s, PageId::Config); return;
         default: break;
@@ -374,19 +368,19 @@ void ir_ok(PageId page, UiState &s, const UiServices &svc) {
             if (idx >= 1 && idx < dsp::kNumEqBands && svc.audio != nullptr) {
                 dsp::EqBandConfig b = s.scratch_cfg.eq_bands[idx];
                 b.state = (b.state == dsp::EqState::On) ? dsp::EqState::Off : dsp::EqState::On;
-                svc.audio->apply_eq_band(idx, b);
+                ui_apply_eq_band(svc, idx, b);
             }
             break;
         }
         case PageId::Filters:
-            if (s.flt_field == 0) {
+            if (s.flt.field == 0) {
                 filters_adjust(s, svc, +1);  // voie suivante
             } else {
                 filters_toggle(s, svc);
             }
             break;
         case PageId::Comp:
-            if (s.comp_field < 0) {
+            if (s.comp.field < 0) {
                 comp_adjust(s, svc, +1);  // vers « Autres blocs »
             } else {
                 comp_next_side(s, svc);
@@ -402,7 +396,7 @@ void ir_ok(PageId page, UiState &s, const UiServices &svc) {
             if (s.out_seg_focus) {
                 if (map_view().delay_count > 0) request_page(s, PageId::Delay);
             } else {
-                s.avol_linked = !s.avol_linked;
+                s.avol.linked = !s.avol.linked;
             }
             break;
         case PageId::Amp:
@@ -505,7 +499,7 @@ void handle_ir_tft(const input::IrEvent &ir, PageId page, UiState &s, const UiSe
                 std::snprintf(buf, sizeof(buf), "%.1f", static_cast<double>(cfg.balance_db));
                 open_numeric_keypad(s, "Balance", KeypadTarget::Balance, 0, buf, 5, true, true, PageId::Main);
             } else if (svc.audio != nullptr) {
-                svc.audio->select_source(static_cast<audio::AudioSource>(mv_step_source(cfg.src, +1)));
+                ui_select_source(svc, static_cast<uint8_t>(mv_step_source(cfg.src, +1)));
             }
             return;
         }
