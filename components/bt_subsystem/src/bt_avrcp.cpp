@@ -1,6 +1,7 @@
 #include "bt_internal.hpp"
 
 #include <atomic>
+#include <cmath>
 #include "esp_avrc_api.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -15,6 +16,29 @@ constexpr const char *kTag = "bt_avrcp";
 std::atomic<bool> s_avrcp_connected{false};
 std::atomic<uint8_t> s_tl{0};
 std::atomic<uint8_t> s_abs_volume{127};
+
+// Gain logiciel appliqué au flux A2DP (Q12 : 4096 = 0 dB). Même courbe que l'ancien
+// firmware Arduino (ESP32-A2DP, A2DPDefaultVolumeControl) : exponentielle en amplitude,
+// donc linéaire en dB (~0,28 dB par pas, ~35 dB de plage, 0 = muet).
+constexpr int32_t kGainUnityQ12 = 4096;
+std::atomic<int32_t> s_volume_gain_q12{kGainUnityQ12};
+
+int32_t volume_to_gain_q12(uint8_t volume) {
+    if (volume >= 127) {
+        return kGainUnityQ12;
+    }
+    constexpr float kBase = 1.4f;
+    constexpr float kBits = 12.0f;
+    const float zero_ofs = std::pow(kBase, -kBits);
+    const float g = (std::pow(kBase, volume * kBits / 127.0f - kBits) - zero_ofs) /
+                    (1.0f - zero_ofs);
+    return static_cast<int32_t>(g * kGainUnityQ12);
+}
+
+void apply_abs_volume(uint8_t volume) {
+    s_abs_volume.store(volume);
+    s_volume_gain_q12.store(volume_to_gain_q12(volume));
+}
 esp_avrc_rn_evt_cap_mask_t s_peer_rn_caps{};
 
 uint8_t next_tl() {
@@ -105,9 +129,10 @@ void avrc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param) {
             break;
 
         case ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT:
-            s_abs_volume.store(param->set_abs_vol.volume & 0x7F);
-            ESP_LOGI(kTag, "AVRCP volume absolu pair : %u/127",
-                     static_cast<unsigned>(s_abs_volume.load()));
+            apply_abs_volume(param->set_abs_vol.volume & 0x7F);
+            ESP_LOGI(kTag, "AVRCP volume absolu pair : %u/127 (gain Q12=%ld)",
+                     static_cast<unsigned>(s_abs_volume.load()),
+                     static_cast<long>(s_volume_gain_q12.load()));
             break;
 
         case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT:
@@ -183,6 +208,10 @@ esp_err_t avrcp_send_passthrough(uint8_t key_code) {
 
 bool avrcp_is_connected() {
     return s_avrcp_connected.load();
+}
+
+int32_t avrcp_volume_gain_q12() {
+    return s_volume_gain_q12.load(std::memory_order_relaxed);
 }
 
 }  // namespace detail

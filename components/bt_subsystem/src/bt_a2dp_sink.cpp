@@ -408,6 +408,13 @@ void i2s_audio_task(void *arg) {
         if (aligned_bytes > 0 && s_audio_output_enabled.load() && s_a2dp_streaming.load()) {
             std::memcpy(pcm_frames, raw_chunk, aligned_bytes);
             const size_t frame_count = aligned_bytes / 4;
+            const int32_t gain_q12 = detail::avrcp_volume_gain_q12();
+            if (gain_q12 < 4096) {
+                for (size_t i = 0; i < frame_count * 2; ++i) {
+                    pcm_frames[i] = static_cast<int16_t>(
+                        (static_cast<int32_t>(pcm_frames[i]) * gain_q12) >> 12);
+                }
+            }
             esp_err_t werr = audio->write_pcm_16bit_as_32bit(pcm_frames, frame_count, 100);
             if (werr == ESP_OK) {
                 s_stream_active_frames.store(true);

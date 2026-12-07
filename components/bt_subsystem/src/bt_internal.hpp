@@ -33,6 +33,8 @@ esp_err_t avrcp_init();
 esp_err_t avrcp_deinit();
 esp_err_t avrcp_send_passthrough(uint8_t key_code);
 bool avrcp_is_connected();
+/** Gain AVRCP « volume absolu » du téléphone, en Q12 (4096 = 0 dB, 0 = muet). */
+int32_t avrcp_volume_gain_q12();
 
 // Sous-module BLE GATT Server Nordic UART Service (ble_gatts_nus.cpp)
 esp_err_t ble_nus_init(const char *device_name);
