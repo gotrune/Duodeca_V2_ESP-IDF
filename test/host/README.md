@@ -9,3 +9,7 @@ Lancé par `Python/tests/test_firmware_parity.py` (et `test_filter_controls.py`)
 `map_sim.cpp` compile le vrai code de `components/dsp_map` (réception `DSPMAP`, stockage flash A/B, écran, contrôles) avec les substituts de `sim/` : flash NOR simulée, NVS en mémoire, faux DSP. La mémoire de l'ESP32 n'est pas limitée : seul l'essai sur l'ampli vérifie ce point.
 
 Lancé par `Python/tests/test_map_zoo.py` avec les douze maps de `Python/tools/map_zoo.py`. Les mêmes maps s'envoient à l'ampli réel par `Python/tools/hw_map_zoo.py --port COMx`.
+
+# Banc de rendu de l'écran TFT (PC)
+
+`banc_rendu/run.py` compile les vraies pages de `components/display_ui` sur le PC (TFT en mémoire, services simulés dans `banc_rendu/fake/`, générés par le script), joue des touchers, vérifie que le rendu partiel est identique au rendu complet et produit `rendu_o.png` / `rendu_c.png` (thèmes Obsidian / Classic). Lancer après chaque changement de l'écran : `python run.py` (g++ WinLibs, Pillow). Les fichiers générés sont ignorés par git.
