@@ -1389,7 +1389,7 @@ esp_err_t CommandDispatcher::handle_amp_line(CommandChannel channel, const char 
             return ESP_ERR_INVALID_ARG;
         }
         if (!amp_reg_writable(reg)) {
-            out.printf_line("AMP:ERR,READ_O\nY,0x%02lX\n", reg);
+            out.printf_line("AMP:ERR,READ_ONLY,0x%02lX\n", reg);
             return ESP_ERR_INVALID_ARG;
         }
         esp_err_t err = services_.amps->write_register(amp_idx, static_cast<uint8_t>(reg),

@@ -200,6 +200,13 @@ struct BtInfoPageState {
     uint32_t last_pair_s = 0xFFFFFFFFu;  // secondes restantes de la fenêtre d'appairage
 };
 
+/** Écran de confirmation d'un appairage Bluetooth (affiché par-dessus la page courante). */
+struct PairingOverlayState {
+    bool shown = false;
+    uint32_t code = 0;
+    int focus = 0;  // 0 ACCEPTER, 1 REFUSER (télécommande / molette)
+};
+
 /** Page General. */
 struct GeneralPageState {
     int field = 0;           // page Général : 0 Boot STM32, 1 SPDIF
@@ -313,6 +320,7 @@ struct UiState {
     KeypadPageState keypad{};
     AzertyPageState azerty{};
     Lcd16x2State lcd16{};
+    PairingOverlayState pairing{};
 };
 
 struct GaugeConfig {
@@ -448,6 +456,12 @@ void btinfo_edit_name(UiState &s, const UiServices &svc);
 void page_general_begin(St7796Spi &tft, const UiTheme &theme, UiState &s, const UiServices &svc);
 void page_general_update(St7796Spi &tft, const UiTheme &theme, UiState &s);
 bool page_general_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc);
+
+// Confirmation d'appairage Bluetooth (code à 6 chiffres), TFT
+void draw_pairing_screen(St7796Spi &tft, const UiTheme &theme, uint32_t code, int focus);
+void draw_pairing_buttons(St7796Spi &tft, const UiTheme &theme, int focus);
+/** @brief 0 = ACCEPTER, 1 = REFUSER, -1 = hors des boutons. */
+int pairing_screen_hit(int16_t x, int16_t y);
 
 // Molette, bouton et télécommande (ui_input.cpp, TFT)
 void reset_focus_for_page(PageId page, UiState &s, int64_t now_ms);

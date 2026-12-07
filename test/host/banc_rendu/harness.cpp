@@ -186,5 +186,13 @@ int main() {
         check(unique && page_table_size() == static_cast<size_t>(PageId::Comp) + 1,
               "table des pages : chaque page presente une seule fois");
     }
+    // Confirmation d'appairage Bluetooth (code a 6 chiffres)
+    for (ThemeId th : {ThemeId::ObsidianGlow, ThemeId::Classic}) {
+        draw_pairing_screen(TFT, get_theme(th), 123456, 0);
+        dump(th == ThemeId::ObsidianGlow ? "o_pair" : "c_pair");
+    }
+    draw_pairing_buttons(TFT, get_theme(ThemeId::ObsidianGlow), 1); dump("o_pair_refuse");
+    check(pairing_screen_hit(130, 254) == 0 && pairing_screen_hit(350, 254) == 1 && pairing_screen_hit(240, 160) == -1,
+          "appairage : zones ACCEPTER / REFUSER");
     printf("\n%d echec(s)\n", fails); return fails != 0;
 }

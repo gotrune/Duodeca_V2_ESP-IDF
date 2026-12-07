@@ -28,6 +28,17 @@ void pairing_close();
 bool pairing_is_open();
 uint32_t pairing_seconds_left();
 
+// Confirmation à l'écran d'une demande d'appairage Classic (code SSP à 6 chiffres)
+void pairing_request_post(const uint8_t bda[6], uint32_t code);
+bool pairing_request_pending(uint32_t &out_code);
+void pairing_request_answer(bool accept);
+void pairing_request_clear();
+
+// Reconnexion automatique au dernier appareil A2DP (bt_reconnect.cpp)
+void reconnect_start();
+void reconnect_stop();
+void reconnect_remember_peer(const uint8_t bda[6]);
+
 // Sous-module AVRCP 1.6 (bt_avrcp.cpp)
 esp_err_t avrcp_init();
 esp_err_t avrcp_deinit();

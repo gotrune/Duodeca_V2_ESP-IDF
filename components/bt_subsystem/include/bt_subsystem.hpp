@@ -99,6 +99,14 @@ public:
     bool is_pairing_open() const;
     uint32_t pairing_seconds_left() const;
 
+    /**
+     * @brief Demande d'appairage Classic (A2DP / SPP) en attente de confirmation : `out_code` reçoit
+     *        le code à 6 chiffres affiché aussi par l'appareil. Faux si rien n'attend.
+     */
+    bool pairing_request(uint32_t &out_code) const;
+    /** @brief Réponse de l'utilisateur à la demande affichée (sans effet si plus rien n'attend). */
+    void answer_pairing_request(bool accept);
+
 private:
     RingbufHandle_t audio_ringbuf_ = nullptr;
     QueueHandle_t command_queue_ = nullptr;

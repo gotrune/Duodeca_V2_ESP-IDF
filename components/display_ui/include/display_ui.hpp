@@ -293,6 +293,9 @@ private:
     static void ui_task_entry(void *arg);
     void ui_task_loop();
     void wake_screen_from_ui_task();
+    /** Demande d'appairage Bluetooth en attente : affiche son code et traite la réponse.
+     *  Vrai tant que l'écran de confirmation occupe l'affichage (page courante suspendue). */
+    bool pairing_overlay_tick(UiState &s, int64_t now_ms);
 
     St7796Spi tft_;
     Xpt2046Touch touch_;

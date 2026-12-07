@@ -838,4 +838,52 @@ bool page_general_touch(int16_t x, int16_t y, UiState &s, const UiServices &svc)
     return false;
 }
 
+// =============================================================================
+// Confirmation d'appairage Bluetooth (code SSP à 6 chiffres, comme l'ancien firmware)
+// =============================================================================
+namespace {
+constexpr Rect kPairAccept{40, 226, 180, 56};
+constexpr Rect kPairRefuse{260, 226, 180, 56};
+}  // namespace
+
+void draw_pairing_buttons(St7796Spi &tft, const UiTheme &theme, int focus) {
+    draw_flat_button(tft, theme, kPairAccept, "ACCEPTER", theme.accent_success);
+    draw_flat_button(tft, theme, kPairRefuse, "REFUSER", theme.accent_error);
+    draw_focus_ring(tft, theme, kPairAccept, focus == 0);
+    draw_focus_ring(tft, theme, kPairRefuse, focus == 1);
+}
+
+void draw_pairing_screen(St7796Spi &tft, const UiTheme &theme, uint32_t code, int focus) {
+    tft.fill_screen(theme.bg_deep);
+    tft.draw_text("APPAIRAGE BLUETOOTH", St7796Spi::kWidth / 2, 28, 3, theme.text_primary,
+                  theme.bg_deep, TextDatum::MiddleCenter);
+    tft.draw_text("Verifiez que le meme code", St7796Spi::kWidth / 2, 72, 2,
+                  theme.text_secondary, theme.bg_deep, TextDatum::MiddleCenter);
+    tft.draw_text("s'affiche sur l'appareil :", St7796Spi::kWidth / 2, 96, 2,
+                  theme.text_secondary, theme.bg_deep, TextDatum::MiddleCenter);
+
+    char digits[8];
+    std::snprintf(digits, sizeof(digits), "%03lu %03lu",
+                  static_cast<unsigned long>((code / 1000U) % 1000U),
+                  static_cast<unsigned long>(code % 1000U));
+    tft.fill_round_rect(70, 124, 340, 80, 14, theme.bg_surface);
+    tft.draw_round_rect(70, 124, 340, 80, 14, theme.accent_primary);
+    tft.draw_text(digits, St7796Spi::kWidth / 2, 164, 7, theme.accent_primary, theme.bg_surface,
+                  TextDatum::MiddleCenter);
+
+    draw_pairing_buttons(tft, theme, focus);
+    tft.draw_text("OK : valider    MENU : refuser", St7796Spi::kWidth / 2, 304, 1,
+                  theme.text_muted, theme.bg_deep, TextDatum::MiddleCenter);
+}
+
+int pairing_screen_hit(int16_t x, int16_t y) {
+    if (kPairAccept.contains(x, y)) {
+        return 0;
+    }
+    if (kPairRefuse.contains(x, y)) {
+        return 1;
+    }
+    return -1;
+}
+
 }  // namespace dsproamp::ui

@@ -5,6 +5,7 @@ idf_component_register(
         "src/ble_gatts_nus.cpp"
         "src/bt_spp.cpp"
         "src/bt_pairing.cpp"
+        "src/bt_reconnect.cpp"
     INCLUDE_DIRS
         "include"
     REQUIRES
@@ -15,4 +16,5 @@ idf_component_register(
         esp_ringbuf
         bt
         esp_timer
+        nvs_flash
 )

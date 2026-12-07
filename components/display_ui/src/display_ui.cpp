@@ -277,6 +277,134 @@ void DisplayUi::ui_task_loop() {
     ui_task_handle_ = nullptr;
 }
 
+bool DisplayUi::pairing_overlay_tick(UiState &s, int64_t now_ms) {
+    uint32_t code = 0;
+    const bool pending = (services_.bt != nullptr) && services_.bt->pairing_request(code);
+    if (!pending) {
+        if (s.pairing.shown) {
+            // Demande close (réponse, abandon de l'appareil ou délai) : page courante redessinée
+            s.pairing.shown = false;
+            s.force_redraw = true;
+            s.lcd16.need_redraw = true;
+        }
+        return false;
+    }
+
+    bool need_draw = false;
+    if (!s.pairing.shown || code != s.pairing.code) {
+        s.pairing.shown = true;
+        s.pairing.code = code;
+        s.pairing.focus = 0;
+        need_draw = true;
+        wake_screen_from_ui_task();
+    }
+
+    int answer = -1;  // 1 accepter, 0 refuser
+    bool focus_changed = false;
+
+    input::InputEvent ev{};
+    while (services_.input_queue != nullptr && xQueueReceive(services_.input_queue, &ev, 0) == pdTRUE) {
+        wake_screen_from_ui_task();
+#if defined(CONFIG_DSPROAMP_HW_LCD_2X16)
+        // Bouton de façade : appui court = accepter, appui long = refuser
+        if (ev.type == input::InputEventType::Button && ev.button_id == input::ButtonId::Front) {
+            if (ev.button_event == input::ButtonEvent::ShortPress) {
+                answer = 1;
+            } else if (ev.button_event == input::ButtonEvent::LongPress) {
+                answer = 0;
+            }
+        }
+#else
+        if (ev.type == input::InputEventType::Encoder) {
+            if (ev.encoder_raw_delta != 0) {
+                s.pairing.focus = (ev.encoder_raw_delta > 0) ? 1 : 0;
+                focus_changed = true;
+            }
+        } else if (ev.type == input::InputEventType::Button) {
+            if (ev.button_event == input::ButtonEvent::ShortPress) {
+                answer = (s.pairing.focus == 0) ? 1 : 0;
+            } else if (ev.button_event == input::ButtonEvent::LongPress) {
+                answer = 0;
+            }
+        } else if (ev.type == input::InputEventType::Ir) {
+            switch (ev.ir.button) {
+                case input::IrButton::Ok:
+                    answer = (s.pairing.focus == 0) ? 1 : 0;
+                    break;
+                case input::IrButton::Menu:
+                    answer = 0;
+                    break;
+                case input::IrButton::Left:
+                case input::IrButton::Up:
+                    s.pairing.focus = 0;
+                    focus_changed = true;
+                    break;
+                case input::IrButton::Right:
+                case input::IrButton::Down:
+                    s.pairing.focus = 1;
+                    focus_changed = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+#endif
+    }
+
+#if defined(CONFIG_DSPROAMP_HW_TFT_TOUCH)
+    // Tactile : seul un nouvel appui compte (un doigt resté posé ne valide rien)
+    if (answer < 0 && (now_ms - s.last_touch_ms) >= kTouchDebounceMs) {
+        uint16_t tx = 0;
+        uint16_t ty = 0;
+        if (touch_.get_touch(&tx, &ty, 350)) {
+            const bool held = s.touch_down;
+            s.touch_down = true;
+            s.touch_misses = 0;
+            s.last_touch_ms = now_ms;
+            if (!held) {
+                const int hit = pairing_screen_hit(static_cast<int16_t>(tx), static_cast<int16_t>(ty));
+                if (hit >= 0) {
+                    answer = (hit == 0) ? 1 : 0;
+                }
+            }
+        } else if (s.touch_down && ++s.touch_misses >= 2) {
+            s.touch_down = false;
+        }
+    }
+#endif
+
+    s.last_activity_ms = now_ms;  // pas de mise en veille pendant la demande
+
+    if (answer >= 0) {
+        services_.bt->answer_pairing_request(answer == 1);
+        s.pairing.shown = false;
+        s.force_redraw = true;
+        s.lcd16.need_redraw = true;
+        return true;
+    }
+
+#if defined(CONFIG_DSPROAMP_HW_TFT_TOUCH)
+    const UiTheme &theme = get_theme(theme_id_);
+    if (need_draw || s.force_redraw) {
+        s.force_redraw = false;
+        tft_.refresh_guard_registers();
+        draw_pairing_screen(tft_, theme, code, s.pairing.focus);
+        last_rendered_page_ = PageId::Initialization;  // page courante redessinée ensuite
+    } else if (focus_changed) {
+        draw_pairing_buttons(tft_, theme, s.pairing.focus);
+    }
+#else
+    (void)focus_changed;
+    if (need_draw) {
+        char l0[17];
+        std::snprintf(l0, sizeof(l0), "Code BT: %06lu", static_cast<unsigned long>(code % 1000000U));
+        lcd16x2_.print_line(0, l0);
+        lcd16x2_.print_line(1, "Btn:Oui Long:Non");
+    }
+#endif
+    return true;
+}
+
 void DisplayUi::render_tick() {
     if (!initialized_ || state_ == nullptr) {
         return;
@@ -363,6 +491,12 @@ void DisplayUi::render_tick() {
         dbg::record_frame_and_maybe_report(frame_start_us, esp_timer_get_time(), now_ms,
                                            static_cast<uint8_t>(current_page_), is_off);
     };
+
+    // 0. Confirmation d'appairage Bluetooth : prend la main sur l'écran et les entrées
+    if (pairing_overlay_tick(s, now_ms)) {
+        finish_tick(false);
+        return;
+    }
 
     // 1. Dépiler les événements physiques envoyés par InputManager (Core 1)
     input::InputEvent in_ev{};

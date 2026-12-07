@@ -135,6 +135,7 @@ void coex_notify_a2dp(bool streaming) {
 void bt_gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) {
     switch (event) {
         case ESP_BT_GAP_AUTH_CMPL_EVT:
+            detail::pairing_request_clear();
             if (param->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS) {
                 ESP_LOGI(kTag, "Appairage Classic BT reussi avec '%s' (%02X:%02X:%02X:%02X:%02X:%02X)",
                          reinterpret_cast<const char *>(param->auth_cmpl.device_name),
@@ -147,12 +148,17 @@ void bt_gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param) {
             break;
 
         case ESP_BT_GAP_CFM_REQ_EVT: {
-            // Nouvel appairage : accepté seulement pendant la fenêtre d'appairage
-            const bool accept = detail::pairing_is_open();
-            ESP_LOGI(kTag, "Confirmation SSP (code=%06lu) %s",
-                     static_cast<unsigned long>(param->cfm_req.num_val),
-                     accept ? "acceptee (fenetre d'appairage)" : "REFUSEE (fenetre d'appairage fermee)");
-            esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, accept);
+            // Nouvel appairage : possible seulement pendant la fenêtre d'appairage, et confirmé
+            // à l'écran de l'ampli (code à 6 chiffres identique à celui de l'appareil)
+            if (detail::pairing_is_open()) {
+                ESP_LOGI(kTag, "Confirmation SSP (code=%06lu) : en attente de l'ecran",
+                         static_cast<unsigned long>(param->cfm_req.num_val));
+                detail::pairing_request_post(param->cfm_req.bda, param->cfm_req.num_val);
+            } else {
+                ESP_LOGI(kTag, "Confirmation SSP (code=%06lu) REFUSEE (fenetre d'appairage fermee)",
+                         static_cast<unsigned long>(param->cfm_req.num_val));
+                esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, false);
+            }
             break;
         }
 
@@ -196,6 +202,7 @@ void a2dp_event_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param) {
                 s_a2dp_connected.store(true);
                 hal::GpioCtrl::set_asrc_reset(true);
                 detail::update_a2dp_connected(true);
+                detail::reconnect_remember_peer(bda);
                 ESP_LOGI(kTag, "A2DP connecte : %02X:%02X:%02X:%02X:%02X:%02X",
                          bda[0], bda[1], bda[2], bda[3], bda[4], bda[5]);
             } else if (param->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
@@ -733,6 +740,8 @@ esp_err_t BtSubsystem::init(const char *device_name, QueueHandle_t command_queue
     esp_bt_gap_set_cod(cod, ESP_BT_SET_COD_ALL);
     // Découvrable seulement pendant la fenêtre d'appairage (ouverte au démarrage)
     detail::pairing_open(kBootPairingSeconds);
+    // Reconnexion au dernier appareil A2DP (comme l'ancien firmware Arduino)
+    detail::reconnect_start();
 
     // BLE GATT Server Nordic UART Service
     err = detail::ble_nus_init(device_name_);
@@ -792,6 +801,8 @@ esp_err_t BtSubsystem::deinit() {
     s_audio_output_enabled.store(false);
     s_a2dp_streaming.store(false);
     s_i2s_task_stop.store(true);
+    detail::reconnect_stop();
+    detail::pairing_request_clear();
     vTaskDelay(pdMS_TO_TICKS(100));
     i2s_task_handle_ = nullptr;
 
@@ -856,6 +867,14 @@ bool BtSubsystem::is_pairing_open() const {
 
 uint32_t BtSubsystem::pairing_seconds_left() const {
     return detail::pairing_seconds_left();
+}
+
+bool BtSubsystem::pairing_request(uint32_t &out_code) const {
+    return detail::pairing_request_pending(out_code);
+}
+
+void BtSubsystem::answer_pairing_request(bool accept) {
+    detail::pairing_request_answer(accept);
 }
 
 esp_err_t BtSubsystem::restart_with_name(const char *new_name) {
